@@ -3,9 +3,8 @@
 # 測定する項目:
 # 1. コールド起動から UI 操作可能まで
 # 2. ウォーム起動から UI 操作可能まで
-# 3. キャッシュ表示まで（画面に接続先が出るまで）
-# 4. 最新状態の反映まで（fromCache が false になるまで）
-# 5. タップから切り替え完了まで
+# 3. 画面に接続先が出るまで（実機からの取得完了まで）
+# 4. タップから切り替え完了まで
 #
 # 使い方:
 #   .\scripts\measure-switch.ps1 -Serial SERIAL-REDACTED-1 -Runs 5
@@ -51,7 +50,9 @@ function MeasureColdStart() {
     $elapsed = $sw.ElapsedMilliseconds
     # am start -W は起動完了までの時間を返すが、UI 操作可能かは別。
     $uiReady = WaitForUi
-    return @{ Launch = $elapsed; UiReady = $uiReady }
+    $listReady = WaitForList
+    if ($listReady -gt 0) { $listReady = $sw.ElapsedMilliseconds }
+    return @{ Launch = $elapsed; UiReady = $uiReady; ListReady = $listReady }
 }
 
 function MeasureWarmStart() {
@@ -62,7 +63,39 @@ function MeasureWarmStart() {
     Invoke-Adb @('shell', 'am', 'start', '-W', '-n', "$Package/$Activity") | Out-Null
     $elapsed = $sw.ElapsedMilliseconds
     $uiReady = WaitForUi
-    return @{ Launch = $elapsed; UiReady = $uiReady }
+    $listReady = WaitForList
+    if ($listReady -gt 0) { $listReady = $sw.ElapsedMilliseconds }
+    return @{ Launch = $elapsed; UiReady = $uiReady; ListReady = $listReady }
+}
+
+function WaitForList([int]$TimeoutMs = 30000) {
+    # 実機から接続先を取得し終えて「操作可能」になるまで待つ。
+    #
+    # 判定に使う手がかり:
+    # - イヤホン行（1件）に加えて接続先の行（接続中/切断中）が出ている
+    # - 「最終更新」の表示（一覧の末尾。スクロールしないと見えないことがある）
+    # - 取得に失敗した場合の「再試行」
+    #
+    # 画面の XML は日本語を含むため `adb shell cat` では文字化けする。
+    # pull して UTF-8 として読む。
+    $local = Join-Path $env:TEMP 'measure-ui.xml'
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $dump = Invoke-Adb @('shell', 'uiautomator', 'dump', '/sdcard/ui.xml')
+        if ($dump -match 'dumped') {
+            Remove-Item $local -ErrorAction SilentlyContinue
+            Invoke-Adb @('pull', '/sdcard/ui.xml', $local) | Out-Null
+            if (Test-Path $local) {
+                $xml = Get-Content $local -Raw -Encoding utf8
+                $rows = ([regex]::Matches($xml, 'content-desc="[^"]*(接続中|切断中)"')).Count
+                if ($rows -ge 2 -or $xml -match '最終更新' -or $xml -match '再試行') {
+                    return $sw.ElapsedMilliseconds
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    return -1
 }
 
 function Get-Median([long[]]$Values) {
@@ -95,18 +128,26 @@ for ($i = 1; $i -le $Runs; $i++) {
 
 $coldLaunch = $cold | ForEach-Object { $_.Launch }
 $coldUi = $cold | Where-Object { $_.UiReady -gt 0 } | ForEach-Object { $_.UiReady }
+$coldList = $cold | Where-Object { $_.ListReady -gt 0 } | ForEach-Object { $_.ListReady }
 $warmLaunch = $warm | ForEach-Object { $_.Launch }
 $warmUi = $warm | Where-Object { $_.UiReady -gt 0 } | ForEach-Object { $_.UiReady }
+$warmList = $warm | Where-Object { $_.ListReady -gt 0 } | ForEach-Object { $_.ListReady }
 
 Write-Host ""
 Write-Host "=== 結果 ==="
 Write-Host ("コールド起動 (am start -W): 中央値 {0}ms / P95 {1}ms" -f (Get-Median $coldLaunch), (Get-P95 $coldLaunch))
 if ($coldUi.Count -gt 0) {
-    Write-Host ("コールド起動 (UI 操作可能): 中央値 {0}ms / P95 {1}ms" -f (Get-Median $coldUi), (Get-P95 $coldUi))
+    Write-Host ("コールド起動 (UI 表示): 中央値 {0}ms / P95 {1}ms" -f (Get-Median $coldUi), (Get-P95 $coldUi))
+}
+if ($coldList.Count -gt 0) {
+    Write-Host ("コールド起動 (接続先が出るまで): 中央値 {0}ms / P95 {1}ms" -f (Get-Median $coldList), (Get-P95 $coldList))
 }
 Write-Host ("ウォーム起動 (am start -W): 中央値 {0}ms / P95 {1}ms" -f (Get-Median $warmLaunch), (Get-P95 $warmLaunch))
 if ($warmUi.Count -gt 0) {
-    Write-Host ("ウォーム起動 (UI 操作可能): 中央値 {0}ms / P95 {1}ms" -f (Get-Median $warmUi), (Get-P95 $warmUi))
+    Write-Host ("ウォーム起動 (UI 表示): 中央値 {0}ms / P95 {1}ms" -f (Get-Median $warmUi), (Get-P95 $warmUi))
+}
+if ($warmList.Count -gt 0) {
+    Write-Host ("ウォーム起動 (接続先が出るまで): 中央値 {0}ms / P95 {1}ms" -f (Get-Median $warmList), (Get-P95 $warmList))
 }
 
 # JSON でも出力する（ドキュメントに貼れるように）。
@@ -125,6 +166,14 @@ if ($coldUi.Count -gt 0) {
 if ($warmUi.Count -gt 0) {
     $result.warmUiMedian = Get-Median $warmUi
     $result.warmUiP95 = Get-P95 $warmUi
+}
+if ($coldList.Count -gt 0) {
+    $result.coldListMedian = Get-Median $coldList
+    $result.coldListP95 = Get-P95 $coldList
+}
+if ($warmList.Count -gt 0) {
+    $result.warmListMedian = Get-Median $warmList
+    $result.warmListP95 = Get-P95 $warmList
 }
 $result | ConvertTo-Json | Out-File -FilePath "measure-result.json" -Encoding utf8
 Write-Host ""

@@ -15,7 +15,7 @@ import com.tonbiattack.soundcoreswitch.domain.model.TargetsUiState
  * @property bluetooth Bluetooth の利用可否。オフ・権限不足はここで案内する。
  * @property devices 検出済み・登録済みのイヤホン。空でも「未検出」と断定しない。
  * @property selectedDevice 現在選択中のイヤホン。未選択なら null。
- * @property targets 接続先一覧の状態。キャッシュ由来かどうかは snapshot が持つ。
+ * @property targets 接続先一覧の状態。実機から取得した最新の一覧だけを Ready とする。
  * @property switch 切り替え操作の進行状態。
  * @property isRefreshing バックグラウンド更新中かどうか。UI は控えめに示す。
  * @property favoriteTargetIds お気に入りの接続先 ID（MAC）。一覧の先頭に表示する。
@@ -36,7 +36,7 @@ data class AppUiState(
      *
      * 送信中は二重送信を防ぐため false。加えて、機種が対応済みで、
      * Bluetooth が使え、接続先の最新一覧を取得できていることを要求する。
-     * キャッシュや更新失敗後の一覧からは切り替えない。
+     * 取得中・取得失敗後の一覧からは切り替えない（古い一覧で誤操作させない）。
      *
      * イヤホンの接続状態は「切断中と確定している」場合だけ止める。
      * 「不明」は取得できなかっただけで切断とは限らないため、操作は許可する
@@ -48,7 +48,7 @@ data class AppUiState(
         get() = switch !is SwitchUiState.InFlight &&
             selectedDevice?.supportLevel?.allowsSwitching == true &&
             selectedDevice?.connection != ConnectionStatus.DISCONNECTED &&
-            (targets as? TargetsUiState.Ready)?.snapshot?.fromCache == false &&
+            targets is TargetsUiState.Ready &&
             bluetooth == BluetoothAvailability.Ready
 
     /** 接続先一覧を表示できる状態か。 */

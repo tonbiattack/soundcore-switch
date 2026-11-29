@@ -8,7 +8,6 @@ import com.tonbiattack.soundcoreswitch.domain.model.SupportLevel
 import com.tonbiattack.soundcoreswitch.domain.model.SwitchResult
 import com.tonbiattack.soundcoreswitch.domain.model.SwitchUiState
 import com.tonbiattack.soundcoreswitch.domain.model.TargetListResult
-import com.tonbiattack.soundcoreswitch.domain.model.TargetSnapshot
 import com.tonbiattack.soundcoreswitch.domain.model.TargetsUiState
 import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
 import com.tonbiattack.soundcoreswitch.testing.FakeBluetoothChecker
@@ -17,7 +16,6 @@ import com.tonbiattack.soundcoreswitch.testing.FakeRegistry
 import com.tonbiattack.soundcoreswitch.testing.FakeScanner
 import com.tonbiattack.soundcoreswitch.testing.FakeTargetRepository
 import com.tonbiattack.soundcoreswitch.testing.InMemorySettings
-import com.tonbiattack.soundcoreswitch.testing.InMemoryTargetCache
 import com.tonbiattack.soundcoreswitch.testing.earbuds
 import com.tonbiattack.soundcoreswitch.testing.target
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,8 +31,11 @@ import org.junit.Test
 /**
  * 画面の状態遷移を検証する。
  *
- * 仕様書 §5 の「キャッシュ表示と実際の接続完了を混同しない」「二重送信防止」
+ * 仕様書 §5 の「古い一覧を現在の状態として表示しない」「二重送信防止」
  * 「タイムアウト時は安全に再試行可能」を重点的に確認する。
+ *
+ * 接続先一覧のキャッシュは廃止した（Issue #45）。取得は必ず実機（リポジトリ）へ行き、
+ * 失敗時は古い一覧を残さない。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppViewModelTest {
@@ -49,7 +50,6 @@ class AppViewModelTest {
         val adapter: FakeMultipointAdapter,
         val bluetooth: FakeBluetoothChecker,
         val settings: InMemorySettings,
-        val cache: InMemoryTargetCache,
     )
 
     private fun harness(
@@ -59,7 +59,6 @@ class AppViewModelTest {
         repository: FakeTargetRepository = FakeTargetRepository(),
         bluetooth: BluetoothAvailability = BluetoothAvailability.Ready,
         settings: InMemorySettings = InMemorySettings(),
-        cache: InMemoryTargetCache = InMemoryTargetCache(),
         now: () -> Long = { 1_000L },
     ): Harness {
         val scanner = FakeScanner(ScanResult.Found(devices))
@@ -76,7 +75,7 @@ class AppViewModelTest {
             scope = scope,
             now = now,
         )
-        return Harness(viewModel, scanner, repository, adapter, checker, settings, cache)
+        return Harness(viewModel, scanner, repository, adapter, checker, settings)
     }
 
     @Test
@@ -122,6 +121,10 @@ class AppViewModelTest {
         val state = h.viewModel.state.value
         assertEquals(BluetoothAvailability.Off, state.bluetooth)
         assertEquals(0, h.scanner.scanCount)
+        assertEquals(
+            TargetsUiState.Unavailable(FailureReason.BluetoothOff),
+            state.targets,
+        )
         assertFalse(state.canSwitch)
     }
 
@@ -152,81 +155,48 @@ class AppViewModelTest {
     }
 
     @Test
-    fun `キャッシュがあれば取得前に即表示する`() = runTest {
-        val cache = InMemoryTargetCache()
-        cache.write(
-            device.address,
-            TargetSnapshot(
-                targets = listOf(target(displayName = "古いPC")),
-                observedAt = 500L,
-                fromCache = true,
-            ),
-        )
-        val repository = FakeTargetRepository(cache = cache)
-        val h = harness(this, repository = repository, cache = cache)
-
-        h.viewModel.start()
-        advanceUntilIdle()
-
-        val targets = h.viewModel.state.value.targets
-        assertTrue(targets is TargetsUiState.Ready)
-        val snapshot = (targets as TargetsUiState.Ready).snapshot
-        // 最新取得に成功しているので、最終的にはキャッシュ扱いではなくなる。
-        assertFalse(snapshot.fromCache)
-    }
-
-    @Test
-    fun `取得に失敗してもキャッシュ表示は消さない`() = runTest {
-        val cache = InMemoryTargetCache()
-        cache.write(
-            device.address,
-            TargetSnapshot(
-                targets = listOf(target(displayName = "キャッシュのPC")),
-                observedAt = 500L,
-                fromCache = true,
-            ),
-        )
+    fun `起動時に実機から接続先を取得する`() = runTest {
         val repository = FakeTargetRepository(
-            cache = cache,
-            fetchResult = TargetListResult.Unavailable(FailureReason.Timeout),
+            fetchResult = TargetListResult.Available(listOf(target(displayName = "PC"))),
         )
-        val h = harness(this, repository = repository, cache = cache)
+        val h = harness(this, repository = repository, now = { 4_000L })
 
         h.viewModel.start()
         advanceUntilIdle()
 
-        val targets = h.viewModel.state.value.targets
-        assertTrue(targets is TargetsUiState.Ready)
-        assertTrue((targets as TargetsUiState.Ready).snapshot.fromCache)
+        val ready = h.viewModel.state.value.targets as TargetsUiState.Ready
+        assertEquals(listOf("PC"), ready.snapshot.targets.map { it.displayName })
+        assertEquals("取得時刻が画面に残ること", 4_000L, ready.snapshot.observedAt)
+        assertEquals(1, repository.fetchCount)
     }
 
     @Test
-    fun `重複した古いキャッシュは状態不明にして切り替えを禁止する`() = runTest {
-        val cache = InMemoryTargetCache()
-        val old = target(id = "AA:BB:CC:DD:EE:01", status = ConnectionStatus.CONNECTED)
-        cache.write(device.address, TargetSnapshot(listOf(old, old), 500L, true))
+    fun `取得に失敗したら古い一覧を残さず理由を表示する`() = runTest {
         val repository = FakeTargetRepository(
-            cache = cache,
-            fetchResult = TargetListResult.Unavailable(FailureReason.Timeout),
+            fetchResult = TargetListResult.Available(listOf(target(displayName = "PC"))),
         )
-        val adapter = FakeMultipointAdapter(modelId = modelId)
-        val h = harness(this, repository = repository, cache = cache, adapter = adapter)
-
+        val h = harness(this, repository = repository)
         h.viewModel.start()
         advanceUntilIdle()
+        assertTrue(h.viewModel.state.value.targets is TargetsUiState.Ready)
 
-        val snapshot = (h.viewModel.state.value.targets as TargetsUiState.Ready).snapshot
-        assertEquals(1, snapshot.targets.size)
-        assertEquals(ConnectionStatus.UNKNOWN, snapshot.targets.single().status)
-        assertTrue(snapshot.fromCache)
-        assertFalse(h.viewModel.state.value.canSwitch)
-        h.viewModel.switchTo(old)
+        // 次の取得は失敗する。古い一覧を「現在の状態」として残してはならない。
+        repository.fetchResult = TargetListResult.Unavailable(FailureReason.Timeout)
+        h.viewModel.refresh()
         advanceUntilIdle()
-        assertEquals(0, adapter.switchCalls)
+
+        assertEquals(
+            TargetsUiState.Unavailable(FailureReason.Timeout),
+            h.viewModel.state.value.targets,
+        )
+        assertFalse(
+            "取得できていない一覧から切り替えられないこと",
+            h.viewModel.state.value.canSwitch,
+        )
     }
 
     @Test
-    fun `表示中の最新一覧も更新失敗後は状態不明として扱う`() = runTest {
+    fun `通信失敗時は古い一覧の接続先を押せない`() = runTest {
         val connected = target(id = "AA:BB:CC:DD:EE:01", status = ConnectionStatus.CONNECTED)
         val repository = FakeTargetRepository(fetchResult = TargetListResult.Available(listOf(connected)))
         val h = harness(this, repository = repository)
@@ -234,50 +204,71 @@ class AppViewModelTest {
         advanceUntilIdle()
         assertTrue(h.viewModel.state.value.canSwitch)
 
-        repository.fetchResult = TargetListResult.Unavailable(FailureReason.Timeout)
+        repository.fetchResult = TargetListResult.Unavailable(FailureReason.TargetListUnavailable)
         h.viewModel.refresh()
         advanceUntilIdle()
 
-        val snapshot = (h.viewModel.state.value.targets as TargetsUiState.Ready).snapshot
-        assertTrue(snapshot.fromCache)
-        assertEquals(ConnectionStatus.UNKNOWN, snapshot.targets.single().status)
-        assertFalse(h.viewModel.state.value.canSwitch)
+        // 一覧が消えているので、古い対象をタップしても何も起きない。
+        h.viewModel.switchTo(connected)
+        advanceUntilIdle()
+        assertEquals(0, h.adapter.switchCalls)
+        assertFalse(h.viewModel.state.value.hasTargets)
     }
 
     @Test
-    fun `切断中のイヤホンではキャッシュだけを不明として表示する`() = runTest {
-        val disconnected = device.copy(connection = ConnectionStatus.DISCONNECTED)
-        val cachedTarget = target(id = "AA:BB:CC:DD:EE:01", status = ConnectionStatus.CONNECTED)
-        val cache = InMemoryTargetCache()
-        cache.write(device.address, TargetSnapshot(listOf(cachedTarget), 500L, true))
-        val repository = FakeTargetRepository(cache = cache)
-        val h = harness(this, devices = listOf(disconnected), repository = repository, cache = cache)
+    fun `取得中はローディングにして古い一覧を見せない`() = runTest {
+        val repository = FakeTargetRepository(
+            fetchResult = TargetListResult.Available(listOf(target(displayName = "PC"))),
+        )
+        val h = harness(this, repository = repository)
         h.viewModel.start()
         advanceUntilIdle()
-        val snapshot = (h.viewModel.state.value.targets as TargetsUiState.Ready).snapshot
-        assertEquals(ConnectionStatus.UNKNOWN, snapshot.targets.single().status)
+
+        // 取得を進めずに、開始直後の状態を見る。
+        h.viewModel.refresh()
+        assertEquals(TargetsUiState.Loading, h.viewModel.state.value.targets)
+        assertFalse(h.viewModel.state.value.canSwitch)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `切断中のイヤホンでは取得せず理由を表示する`() = runTest {
+        val disconnected = device.copy(connection = ConnectionStatus.DISCONNECTED)
+        val repository = FakeTargetRepository()
+        val h = harness(this, devices = listOf(disconnected), repository = repository)
+        h.viewModel.start()
+        advanceUntilIdle()
+
+        assertEquals(
+            TargetsUiState.Unavailable(FailureReason.EarbudsNotConnected),
+            h.viewModel.state.value.targets,
+        )
         assertEquals(0, repository.fetchCount)
         assertFalse(h.viewModel.state.value.canSwitch)
     }
 
     @Test
-    fun `切断を検出したら表示中の最新一覧も状態不明にする`() = runTest {
+    fun `切断を検出したら一覧を出さず理由を表示する`() = runTest {
         val connected = target(id = "AA:BB:CC:DD:EE:01", status = ConnectionStatus.CONNECTED)
         val repository = FakeTargetRepository(fetchResult = TargetListResult.Available(listOf(connected)))
         val h = harness(this, repository = repository)
         h.viewModel.start()
         advanceUntilIdle()
-        h.scanner.result = ScanResult.Found(listOf(device.copy(connection = ConnectionStatus.DISCONNECTED)))
+
+        h.scanner.result =
+            ScanResult.Found(listOf(device.copy(connection = ConnectionStatus.DISCONNECTED)))
         h.viewModel.refresh()
         advanceUntilIdle()
-        val snapshot = (h.viewModel.state.value.targets as TargetsUiState.Ready).snapshot
-        assertTrue(snapshot.fromCache)
-        assertEquals(ConnectionStatus.UNKNOWN, snapshot.targets.single().status)
+
+        assertEquals(
+            TargetsUiState.Unavailable(FailureReason.EarbudsNotConnected),
+            h.viewModel.state.value.targets,
+        )
         assertFalse(h.viewModel.state.value.canSwitch)
     }
 
     @Test
-    fun `キャッシュが無く取得に失敗したら理由を表示する`() = runTest {
+    fun `取得に失敗したら理由を表示して再試行できる`() = runTest {
         val repository = FakeTargetRepository(
             fetchResult = TargetListResult.Unavailable(FailureReason.TargetListUnavailable),
         )
@@ -290,6 +281,14 @@ class AppViewModelTest {
             TargetsUiState.Unavailable(FailureReason.TargetListUnavailable),
             h.viewModel.state.value.targets,
         )
+
+        // 再試行で復帰できること。
+        repository.fetchResult = TargetListResult.Available(listOf(target()))
+        h.viewModel.refresh()
+        advanceUntilIdle()
+
+        assertTrue(h.viewModel.state.value.targets is TargetsUiState.Ready)
+        assertTrue(h.viewModel.state.value.canSwitch)
     }
 
     @Test
@@ -340,6 +339,68 @@ class AppViewModelTest {
         assertEquals(
             FailureReason.SwitchUnconfirmed,
             (switch as SwitchUiState.Failed).reason,
+        )
+    }
+
+    @Test
+    fun `切り替え前に最新状態を取り直す`() = runTest {
+        val targetA = target(id = "AA:AA:AA:AA:AA:01", displayName = "端末A")
+        val repository = FakeTargetRepository(fetchResult = TargetListResult.Available(listOf(targetA)))
+        val h = harness(this, repository = repository)
+        h.viewModel.start()
+        advanceUntilIdle()
+        val afterStart = repository.fetchCount
+
+        h.viewModel.switchTo(targetA)
+        advanceUntilIdle()
+
+        // 事前確認 + 切り替え後の再取得で2回以上取得する。
+        assertTrue(
+            "切り替えの前後で実機から取り直すこと（$afterStart 回 → ${repository.fetchCount} 回）",
+            repository.fetchCount >= afterStart + 2,
+        )
+    }
+
+    @Test
+    fun `切り替え前の確認で対象が消えていたら送らない`() = runTest {
+        val targetA = target(id = "AA:AA:AA:AA:AA:01", displayName = "端末A")
+        val repository = FakeTargetRepository(fetchResult = TargetListResult.Available(listOf(targetA)))
+        val h = harness(this, repository = repository)
+        h.viewModel.start()
+        advanceUntilIdle()
+
+        // 表示後に外部端末が登録を消した状況。
+        repository.fetchResult = TargetListResult.Available(
+            listOf(target(id = "AA:AA:AA:AA:AA:02", displayName = "端末B")),
+        )
+        h.viewModel.switchTo(targetA)
+        advanceUntilIdle()
+
+        val switch = h.viewModel.state.value.switch
+        assertTrue(switch is SwitchUiState.Failed)
+        assertEquals(FailureReason.TargetNotFound, (switch as SwitchUiState.Failed).reason)
+        assertEquals("消えた接続先へ切り替えを送らないこと", 0, h.adapter.switchCalls)
+    }
+
+    @Test
+    fun `切り替え前の確認に失敗したら送らない`() = runTest {
+        val targetA = target(id = "AA:AA:AA:AA:AA:01", displayName = "端末A")
+        val repository = FakeTargetRepository(fetchResult = TargetListResult.Available(listOf(targetA)))
+        val h = harness(this, repository = repository)
+        h.viewModel.start()
+        advanceUntilIdle()
+
+        repository.fetchResult = TargetListResult.Unavailable(FailureReason.Timeout)
+        h.viewModel.switchTo(targetA)
+        advanceUntilIdle()
+
+        val switch = h.viewModel.state.value.switch
+        assertTrue(switch is SwitchUiState.Failed)
+        assertEquals(FailureReason.Timeout, (switch as SwitchUiState.Failed).reason)
+        assertEquals("確認できないまま切り替えを送らないこと", 0, h.adapter.switchCalls)
+        assertFalse(
+            "取得できない状態で切り替えを許可しないこと",
+            h.viewModel.state.value.canSwitch,
         )
     }
 

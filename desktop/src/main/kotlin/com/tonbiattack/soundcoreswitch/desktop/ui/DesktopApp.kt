@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -83,8 +84,16 @@ fun DesktopApp(
 ) {
     val state by viewModel.state.collectAsState()
 
-    // 表示時に一度だけ開始する。忘れると何も読み込まれない。
-    LaunchedEffect(Unit) { viewModel.start() }
+    // 表示時と、ほかのアプリから戻ってきてウィンドウが前面になったときに取り直す。
+    //
+    // 接続先一覧は保存しないため、画面を開きっぱなしにしていると表示は古くなる。
+    // Android 版の `repeatOnLifecycle(RESUMED)` に相当する契機をここで作る。
+    // `isWindowFocused` はスナップショット状態なので、変化すると再コンポーズされる。
+    val windowInfo = LocalWindowInfo.current
+    val windowFocused = windowInfo.isWindowFocused
+    LaunchedEffect(windowFocused) {
+        if (windowFocused) viewModel.start()
+    }
 
     DesktopTheme {
         Scaffold { innerPadding ->
@@ -450,14 +459,6 @@ private fun TargetList(
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
 ) {
-    if (snapshot.fromCache) {
-        Text(
-            text = "以前の一覧です。現在の接続状態は不明です。更新できるまで切り替えはできません。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.error,
-        )
-        TextButton(onClick = onRefresh) { Text("最新の状態を取得") }
-    }
     if (snapshot.targets.isEmpty()) {
         Text(
             text = "接続先が登録されていません",
@@ -488,7 +489,7 @@ private fun TargetList(
         LastUpdated(
             snapshot = snapshot,
             onRefresh = onRefresh,
-            disabledReason = if (snapshot.fromCache) null else disabledReason(canSwitch, selectedDevice),
+            disabledReason = disabledReason(canSwitch, selectedDevice),
         )
     }
 }
@@ -660,7 +661,8 @@ private fun StatusDot(status: ConnectionStatus, contentDescription: String) {
 /**
  * 最終更新と再取得。
  *
- * キャッシュ由来のときは「古い可能性がある」ことを必ず明示する（仕様書 §5）。
+ * 表示中の一覧は実機から取得した時点のもの。時間が経てば変わり得るため、
+ * 経過時間を必ず併記し、再取得できるようにする（仕様書 §5）。
  */
 @Composable
 private fun LastUpdated(
@@ -679,19 +681,11 @@ private fun LastUpdated(
 
     Column(Modifier.fillMaxWidth()) {
         val elapsed = ((now - snapshot.observedAt) / 1000).coerceAtLeast(0)
-        val suffix = if (snapshot.fromCache) "（キャッシュ）" else ""
         Text(
-            text = "最終更新: ${elapsed}秒前$suffix",
+            text = "最終更新: ${elapsed}秒前",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (snapshot.fromCache) {
-            Text(
-                text = "キャッシュを表示しています。最新の状態とは異なる可能性があります。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
         if (disabledReason != null) {
             Spacer(Modifier.height(4.dp))
             Text(

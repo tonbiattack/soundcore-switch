@@ -14,7 +14,6 @@ import com.tonbiattack.soundcoreswitch.testing.FakeRegistry
 import com.tonbiattack.soundcoreswitch.testing.FakeScanner
 import com.tonbiattack.soundcoreswitch.testing.FakeTargetRepository
 import com.tonbiattack.soundcoreswitch.testing.InMemorySettings
-import com.tonbiattack.soundcoreswitch.testing.InMemoryTargetCache
 import com.tonbiattack.soundcoreswitch.testing.earbuds
 import com.tonbiattack.soundcoreswitch.testing.target
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -22,7 +21,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,7 +46,6 @@ class AppViewModelFreshnessTest {
         repository: FakeTargetRepository = FakeTargetRepository(),
         adapter: FakeMultipointAdapter = FakeMultipointAdapter(modelId = modelId),
         settings: InMemorySettings = InMemorySettings(),
-        cache: InMemoryTargetCache = InMemoryTargetCache(),
     ): Triple<AppViewModel, FakeTargetRepository, FakeMultipointAdapter> {
         val scanner = FakeScanner(ScanResult.Found(listOf(device)))
         val checker = FakeBluetoothChecker(BluetoothAvailability.Ready)
@@ -76,10 +73,6 @@ class AppViewModelFreshnessTest {
     private class AdapterBackedRepository(
         private val adapter: FakeMultipointAdapter,
     ) : com.tonbiattack.soundcoreswitch.domain.repository.TargetRepository {
-        override suspend fun readCached(
-            device: com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice,
-        ): com.tonbiattack.soundcoreswitch.domain.model.TargetSnapshot? = null
-
         override suspend fun fetch(
             device: com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice,
         ): TargetListResult = adapter.readTargets(device)
@@ -131,7 +124,6 @@ class AppViewModelFreshnessTest {
             listOf(targetB.id),
             connected.map { it.id },
         )
-        assertFalse("最新を取得したので fromCache は false であること", ready.snapshot.fromCache)
     }
 
     @Test

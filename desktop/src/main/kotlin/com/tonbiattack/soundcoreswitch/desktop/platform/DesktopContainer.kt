@@ -5,17 +5,12 @@ import com.tonbiattack.soundcoreswitch.domain.adapter.BluetoothAvailabilityCheck
 import com.tonbiattack.soundcoreswitch.domain.adapter.EarbudsScanner
 import com.tonbiattack.soundcoreswitch.domain.adapter.MultipointAdapter
 import com.tonbiattack.soundcoreswitch.domain.adapter.MultipointAdapterRegistry
-import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
 import com.tonbiattack.soundcoreswitch.domain.model.FailureReason
-import com.tonbiattack.soundcoreswitch.domain.model.MultipointTarget
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
-import com.tonbiattack.soundcoreswitch.domain.model.TargetKind
 import com.tonbiattack.soundcoreswitch.domain.model.TargetListResult
-import com.tonbiattack.soundcoreswitch.domain.model.TargetSnapshot
 import com.tonbiattack.soundcoreswitch.domain.repository.ProtectionCache
 import com.tonbiattack.soundcoreswitch.domain.repository.SettingsRepository
-import com.tonbiattack.soundcoreswitch.domain.repository.TargetCache
 import com.tonbiattack.soundcoreswitch.domain.repository.TargetRepository
 import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
 import com.tonbiattack.soundcoreswitch.presentation.AppViewModel
@@ -36,10 +31,12 @@ import java.util.Properties
  *
  * 各プロパティはアプリ生存期間中有効なインスタンスである。
  *
+ * 接続先一覧のキャッシュは持たない（Issue #45）。永続化するのは
+ * お気に入り・保護設定・前回選択したイヤホンという**ユーザー設定だけ**である。
+ *
  * @property bluetooth Bluetooth の利用可否判定。
  * @property scanner ペアリング済み端末からイヤホンを列挙する。
- * @property targetCache 接続先一覧のローカルキャッシュ。
- * @property targetRepository キャッシュと機種アダプタをまとめた取得口。
+ * @property targetRepository 機種アダプタから接続先一覧を取得する口。
  * @property settings ユーザー設定の永続化。
  * @property registry 機種 ID からアダプタを引くレジストリ。
  * @property switchTarget 接続先切り替えのユースケース。
@@ -49,11 +46,18 @@ class DesktopContainer {
     /** 保存先ディレクトリ。`%APPDATA%\SoundcoreSwitch\`。 */
     private val storageDir: File = defaultStorageDir()
 
+    init {
+        // 接続先キャッシュは廃止した（Issue #45）。読み書きは行わない。
+        // 旧バージョンが残したファイルを消す。設定ファイルには触れない。
+        runCatching {
+            val legacy = File(storageDir, LEGACY_CACHE_FILE_NAME)
+            if (legacy.isFile) legacy.delete()
+        }
+    }
+
     val bluetooth: BluetoothAvailabilityChecker = WindowsBluetoothAvailabilityChecker()
 
     val scanner: EarbudsScanner = WindowsEarbudsScanner(bluetooth)
-
-    val targetCache: TargetCache = PropertiesTargetCache(File(storageDir, CACHE_FILE_NAME))
 
     val settings: SettingsRepository =
         PropertiesSettingsRepository(File(storageDir, SETTINGS_FILE_NAME))
@@ -100,31 +104,28 @@ class DesktopContainer {
         )
     }
 
-    val targetRepository: TargetRepository = DefaultTargetRepository(registry, targetCache)
+    val targetRepository: TargetRepository = DefaultTargetRepository(registry)
 
     val switchTarget: SwitchTargetUseCase = SwitchTargetUseCase(registry, bluetooth)
 
     /**
      * 画面用の [AppViewModel] を組み立てる。
      *
-     * トレイからも同じ状態を参照できるよう、生成したインスタンスを保持する。
+     * トレイと同じインスタンスを [com.tonbiattack.soundcoreswitch.desktop.Main] に渡す。
+     * 状態を二重に持たないよう、生成はこの1か所だけにする。
      *
      * @param scope 画面のライフサイクルに紐づくスコープ。呼び出し側が管理する。
      */
-    fun createViewModel(scope: CoroutineScope): AppViewModel {
-        val viewModel = AppViewModel(
-            scanner = scanner,
-            targetRepository = targetRepository,
-            settings = settings,
-            switchTarget = switchTarget,
-            bluetooth = bluetooth,
-            scope = scope,
-            // 保護設定はアダプタが同期的に参照するため、同じキャッシュを共有する。
-            protectionCache = protectionCache,
-        )
-        activeViewModel = viewModel
-        return viewModel
-    }
+    fun createViewModel(scope: CoroutineScope): AppViewModel = AppViewModel(
+        scanner = scanner,
+        targetRepository = targetRepository,
+        settings = settings,
+        switchTarget = switchTarget,
+        bluetooth = bluetooth,
+        scope = scope,
+        // 保護設定はアダプタが同期的に参照するため、同じキャッシュを共有する。
+        protectionCache = protectionCache,
+    )
 
     /**
      * 保持しているリソースを解放する。
@@ -134,22 +135,6 @@ class DesktopContainer {
      */
     fun close() {
         // 現時点で解放が必要なリソースは無い。
-    }
-
-    /**
-     * 現在選択中のイヤホン。
-     *
-     * トレイから切り替えるときに使う。画面の ViewModel が持つ選択状態と
-     * 同じものを参照するため、[createViewModel] で作ったインスタンスを保持する。
-     */
-    private var activeViewModel: AppViewModel? = null
-
-    /** 現在選択中のイヤホン。未選択なら null。 */
-    fun currentDevice(): EarbudsDevice? = activeViewModel?.state?.value?.selectedDevice
-
-    /** トレイの「更新」から接続先を再取得する。 */
-    fun refreshFromTray(scope: CoroutineScope) {
-        activeViewModel?.refresh()
     }
 
     /**
@@ -180,8 +165,8 @@ class DesktopContainer {
     }.getOrNull()
 }
 
-/** 接続先一覧キャッシュのファイル名。設定とは分ける。 */
-private const val CACHE_FILE_NAME = "target_cache.properties"
+/** 廃止した接続先キャッシュのファイル名。旧バージョンが残したものを削除するためだけに持つ。 */
+private const val LEGACY_CACHE_FILE_NAME = "target_cache.properties"
 
 /** 設定のファイル名。 */
 private const val SETTINGS_FILE_NAME = "settings.properties"
@@ -216,32 +201,24 @@ private class DefaultMultipointAdapterRegistry(
 }
 
 /**
- * キャッシュと機種アダプタをまとめる [TargetRepository] の実装（Windows 版）。
+ * 機種アダプタから接続先一覧を取得する [TargetRepository] の実装（Windows 版）。
  *
  * Android 版 `DefaultTargetRepository` と同じ契約:
- * - [readCached] はキャッシュをそのまま返す。無ければ null。
- * - [fetch] は機種アダプタが無ければ [FailureReason.UnsupportedModel] を返す。
- * - 取得成功時のみキャッシュを更新する。失敗時に書き換えると古い情報を最新として保存する。
+ * - キャッシュは持たない。呼ばれるたびに機種アダプタへ問い合わせる（Issue #45）。
+ * - 機種アダプタが無ければ [FailureReason.UnsupportedModel] を返す。
  * - アダプタが例外を投げても落とさず [FailureReason.Unknown] に変換する。
  *
  * @param registry 機種 ID からアダプタを引くレジストリ。
- * @param cache 接続先一覧のローカルキャッシュ。
- * @param now 現在時刻の供給元。テストで固定するために注入する。
  */
 private class DefaultTargetRepository(
     private val registry: MultipointAdapterRegistry,
-    private val cache: TargetCache,
-    private val now: () -> Long = System::currentTimeMillis,
 ) : TargetRepository {
-
-    override suspend fun readCached(device: EarbudsDevice): TargetSnapshot? =
-        cache.read(device.address)
 
     override suspend fun fetch(device: EarbudsDevice): TargetListResult {
         val adapter = registry.adapterFor(device.model.id)
             ?: return TargetListResult.Unavailable(FailureReason.UnsupportedModel)
 
-        val result = try {
+        return try {
             adapter.readTargets(device)
         } catch (e: CancellationException) {
             // コルーチンのキャンセルは失敗理由に変換せず、そのまま伝播させる。
@@ -249,176 +226,9 @@ private class DefaultTargetRepository(
         } catch (e: Exception) {
             TargetListResult.Unavailable(FailureReason.Unknown)
         }
-
-        if (result is TargetListResult.Available) {
-            // 取得できたときだけキャッシュを更新する。
-            cache.write(
-                device.address,
-                TargetSnapshot(
-                    targets = result.targets,
-                    observedAt = now(),
-                    fromCache = false,
-                ),
-            )
-        }
-        return result
     }
 }
 
-/**
- * `java.util.Properties` に接続先一覧を保存するローカルキャッシュ。
- *
- * 仕様書 F-06「初期画面はローカルキャッシュから即描画し、状態更新を非同期に実行する」に対応する。
- * 保存先は端末内に閉じ、外部送信しない（仕様書 §6）。
- *
- * 保存形式:
- * - キーは `targets.<address>.<連番>.<項目>`。表示名に区切り文字が入っても壊れないよう、
- *   表示名は値としてだけ書き、キーには使わない。
- * - [TargetSnapshot.observedAt] も保存する。
- *
- * 方針:
- * - 読み出し時は [TargetSnapshot.fromCache] を必ず true にする。キャッシュから読んだ値は
- *   常に「古い可能性がある」ものとして扱うため（仕様書 §5）。
- * - 壊れたファイルは例外を投げず「無い」として扱う。キャッシュは無くても動作する。
- * - コルーチンのキャンセルだけは握りつぶさず、そのまま伝播させる。
- *
- * @param file 保存先ファイル。親ディレクトリは必要に応じて作る。
- */
-private class PropertiesTargetCache(
-    private val file: File,
-) : TargetCache {
-
-    override suspend fun read(deviceAddress: String): TargetSnapshot? = withContext(Dispatchers.IO) {
-        val properties = loadProperties(file) ?: return@withContext null
-        try {
-            decode(properties, deviceAddress)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // 壊れたデータは無いものとして扱う。アドレスはログに出さない。
-            null
-        }
-    }
-
-    override suspend fun write(
-        deviceAddress: String,
-        snapshot: TargetSnapshot,
-    ): Unit = withContext(Dispatchers.IO) {
-        try {
-            // 既存の他端末ぶんを消さないよう、読み直してから該当キーだけ差し替える。
-            val properties = loadProperties(file) ?: Properties()
-            clearDevice(properties, deviceAddress)
-            encode(properties, deviceAddress, snapshot)
-            storeProperties(file, properties)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // 保存失敗でアプリを止めない。次回起動時に復元できないだけである。
-        }
-    }
-
-    override suspend fun clear(deviceAddress: String): Unit = withContext(Dispatchers.IO) {
-        try {
-            val properties = loadProperties(file) ?: return@withContext
-            clearDevice(properties, deviceAddress)
-            storeProperties(file, properties)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // 削除失敗も致命的ではない。
-        }
-    }
-
-    private fun encode(
-        properties: Properties,
-        deviceAddress: String,
-        snapshot: TargetSnapshot,
-    ) {
-        val prefix = keyPrefix(deviceAddress)
-        properties.setProperty("$prefix$FIELD_OBSERVED_AT", snapshot.observedAt.toString())
-        properties.setProperty("$prefix$FIELD_COUNT", snapshot.targets.size.toString())
-        snapshot.targets.forEachIndexed { index, target ->
-            val entry = "$prefix$index."
-            properties.setProperty("${entry}$FIELD_ID", target.id)
-            properties.setProperty("${entry}$FIELD_DISPLAY_NAME", target.displayName)
-            properties.setProperty("${entry}$FIELD_KIND", target.kind.name)
-            properties.setProperty("${entry}$FIELD_STATUS", target.status.name)
-            properties.setProperty(
-                "${entry}$FIELD_IS_THIS_DEVICE",
-                target.isThisDevice.toString(),
-            )
-        }
-    }
-
-    private fun decode(properties: Properties, deviceAddress: String): TargetSnapshot? {
-        val prefix = keyPrefix(deviceAddress)
-        val observedAt = properties.getProperty("$prefix$FIELD_OBSERVED_AT")
-            ?.toLongOrNull()
-            ?: return null
-        val count = properties.getProperty("$prefix$FIELD_COUNT")?.toIntOrNull() ?: 0
-
-        val targets = buildList {
-            for (index in 0 until count) {
-                val entry = "$prefix$index."
-                // id が無い要素は識別できないため捨てる。
-                val id = properties.getProperty("${entry}$FIELD_ID")
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: continue
-                add(
-                    MultipointTarget(
-                        id = id,
-                        displayName = properties.getProperty("${entry}$FIELD_DISPLAY_NAME")
-                            ?: id,
-                        kind = enumOrDefault(
-                            properties.getProperty("${entry}$FIELD_KIND"),
-                            TargetKind.UNKNOWN,
-                        ),
-                        status = enumOrDefault(
-                            properties.getProperty("${entry}$FIELD_STATUS"),
-                            ConnectionStatus.UNKNOWN,
-                        ),
-                        isThisDevice = properties.getProperty("${entry}$FIELD_IS_THIS_DEVICE")
-                            ?.toBooleanStrictOrNull() ?: false,
-                    ),
-                )
-            }
-        }
-
-        return TargetSnapshot(
-            targets = targets,
-            observedAt = observedAt,
-            // キャッシュから読んだ値は常にキャッシュ扱い（仕様書 §5）。
-            fromCache = true,
-        )
-    }
-
-    /** 指定イヤホンぶんのキーを消す。 */
-    private fun clearDevice(properties: Properties, deviceAddress: String) {
-        val prefix = keyPrefix(deviceAddress)
-        val keys = properties.stringPropertyNames().filter { it.startsWith(prefix) }
-        keys.forEach { properties.remove(it) }
-    }
-
-    /** イヤホンごとのキー前置き。 */
-    private fun keyPrefix(deviceAddress: String): String = "$KEY_PREFIX$deviceAddress."
-
-    /** 未知の enum 名で落ちないよう、既定値に落とす。 */
-    private inline fun <reified T : Enum<T>> enumOrDefault(name: String?, default: T): T =
-        name?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: default
-
-    private companion object {
-        /** キーの前置き。イヤホンのアドレスと組み合わせて一意にする。 */
-        const val KEY_PREFIX = "targets."
-
-        const val FIELD_OBSERVED_AT = "observedAt"
-        const val FIELD_COUNT = "count"
-        const val FIELD_ID = "id"
-        const val FIELD_DISPLAY_NAME = "displayName"
-        const val FIELD_KIND = "kind"
-        const val FIELD_STATUS = "status"
-        const val FIELD_IS_THIS_DEVICE = "isThisDevice"
-    }
-}
 
 /**
  * `java.util.Properties` にユーザー設定を保存する。
