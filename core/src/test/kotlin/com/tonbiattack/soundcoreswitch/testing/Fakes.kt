@@ -14,9 +14,7 @@ import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
 import com.tonbiattack.soundcoreswitch.domain.model.SupportLevel
 import com.tonbiattack.soundcoreswitch.domain.model.SwitchResult
 import com.tonbiattack.soundcoreswitch.domain.model.TargetListResult
-import com.tonbiattack.soundcoreswitch.domain.model.TargetSnapshot
 import com.tonbiattack.soundcoreswitch.domain.repository.SettingsRepository
-import com.tonbiattack.soundcoreswitch.domain.repository.TargetCache
 import com.tonbiattack.soundcoreswitch.domain.repository.TargetRepository
 
 /**
@@ -98,24 +96,6 @@ class FakeRegistry(
     override fun adapterFor(modelId: String): MultipointAdapter? = adapters[modelId]
 }
 
-/** メモリ上のキャッシュ。 */
-class InMemoryTargetCache : TargetCache {
-    private val store = mutableMapOf<String, TargetSnapshot>()
-
-    override suspend fun read(deviceAddress: String): TargetSnapshot? = store[deviceAddress]
-
-    override suspend fun write(deviceAddress: String, snapshot: TargetSnapshot) {
-        store[deviceAddress] = snapshot
-    }
-
-    override suspend fun clear(deviceAddress: String) {
-        store.remove(deviceAddress)
-    }
-
-    /** テストから直接中身を確認するため。 */
-    fun peek(deviceAddress: String): TargetSnapshot? = store[deviceAddress]
-}
-
 /** メモリ上の設定。 */
 class InMemorySettings(
     private var address: String? = null,
@@ -142,34 +122,24 @@ class InMemorySettings(
 }
 
 /**
- * キャッシュとアダプタをまとめる本番同等のリポジトリ。
+ * 機種アダプタから接続先一覧を取得するリポジトリ。
+ *
+ * 本番実装（`DefaultTargetRepository`）と同じく、**キャッシュを持たない**。
  * テストでは [fetchResult] を差し替えて失敗経路を作る。
+ *
+ * @property onFetch 取得のたびに呼ばれるフック。実機側の状態変化を模すのに使う。
  */
 class FakeTargetRepository(
-    private val cache: TargetCache = InMemoryTargetCache(),
     var fetchResult: TargetListResult = TargetListResult.Available(emptyList()),
-    private val clock: () -> Long = { 0L },
+    private val onFetch: (() -> Unit)? = null,
 ) : TargetRepository {
     var fetchCount: Int = 0
         private set
 
-    override suspend fun readCached(device: EarbudsDevice): TargetSnapshot? =
-        cache.read(device.address)
-
     override suspend fun fetch(device: EarbudsDevice): TargetListResult {
         fetchCount++
-        val result = fetchResult
-        if (result is TargetListResult.Available) {
-            cache.write(
-                device.address,
-                TargetSnapshot(
-                    targets = result.targets,
-                    observedAt = clock(),
-                    fromCache = false,
-                ),
-            )
-        }
-        return result
+        onFetch?.invoke()
+        return fetchResult
     }
 }
 

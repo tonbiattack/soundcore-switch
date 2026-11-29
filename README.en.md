@@ -27,7 +27,7 @@ This app shortens that to "launch → pick a target → done".
 | Protect a target from auto-disconnect | ✅ | ✅ | Prevents accidental disconnects |
 | Quick Settings tile / system tray | ✅ | ✅ | Without opening the window |
 | Restore the last selected model | ✅ | ✅ | Stored on the device only |
-| Instant display from cache | ✅ | ✅ | Clearly marked as possibly stale |
+| Always read fresh from the earbuds (no cache) | ✅ | ✅ | Target list and states are not persisted ([Issue #45](https://github.com/tonbiattack/soundcore-switch/issues/45)) |
 | ANC, EQ, firmware updates, playback | ❌ | ❌ | Out of scope |
 
 ### Supported models
@@ -122,7 +122,7 @@ wrapper instead:
 
 - No network access (the app does not request the `INTERNET` permission)
 - Bluetooth addresses and device names are never logged or sent anywhere
-- Settings and cache stay on the device
+- Only user settings (favorites, protection, last selected model) are stored; the target list is never persisted
 - Diagnostic logs redact identifiers
 
 ## License

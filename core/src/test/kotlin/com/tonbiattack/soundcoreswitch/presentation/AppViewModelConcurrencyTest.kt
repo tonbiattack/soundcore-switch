@@ -5,7 +5,6 @@ import com.tonbiattack.soundcoreswitch.domain.adapter.ScanResult
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
 import com.tonbiattack.soundcoreswitch.domain.model.TargetListResult
-import com.tonbiattack.soundcoreswitch.domain.model.TargetSnapshot
 import com.tonbiattack.soundcoreswitch.domain.model.TargetsUiState
 import com.tonbiattack.soundcoreswitch.domain.repository.TargetRepository
 import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
@@ -45,7 +44,6 @@ class AppViewModelConcurrencyTest {
         var fetchCount: Int = 0
             private set
 
-        override suspend fun readCached(device: EarbudsDevice): TargetSnapshot? = null
 
         override suspend fun fetch(device: EarbudsDevice): TargetListResult {
             val index = fetchCount.coerceAtMost(responses.lastIndex)
@@ -69,7 +67,6 @@ class AppViewModelConcurrencyTest {
         var fetchCount: Int = 0
             private set
 
-        override suspend fun readCached(device: EarbudsDevice): TargetSnapshot? = null
 
         override suspend fun fetch(device: EarbudsDevice): TargetListResult {
             fetchCount++

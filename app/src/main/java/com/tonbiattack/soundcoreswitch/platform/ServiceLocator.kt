@@ -1,6 +1,7 @@
 package com.tonbiattack.soundcoreswitch.platform
 
 import android.content.Context
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -10,7 +11,6 @@ import com.tonbiattack.soundcoreswitch.domain.adapter.EarbudsScanner
 import com.tonbiattack.soundcoreswitch.domain.adapter.MultipointAdapterRegistry
 import com.tonbiattack.soundcoreswitch.domain.repository.ProtectionCache
 import com.tonbiattack.soundcoreswitch.domain.repository.SettingsRepository
-import com.tonbiattack.soundcoreswitch.domain.repository.TargetCache
 import com.tonbiattack.soundcoreswitch.domain.repository.TargetRepository
 import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
 import com.tonbiattack.soundcoreswitch.presentation.AppViewModel
@@ -24,10 +24,12 @@ import kotlinx.coroutines.SupervisorJob
  * 手書き DI。ライブラリを増やさず、生成箇所をここ1か所に集約する。
  * 各プロパティはアプリ生存期間中有効なインスタンスである。
  *
+ * 接続先一覧のキャッシュは持たない（Issue #45）。永続化するのは
+ * お気に入り・保護設定・前回選択のイヤホンという**ユーザー設定だけ**である。
+ *
  * @property bluetooth Bluetooth の利用可否判定。
  * @property scanner ペアリング済み端末からイヤホンを列挙する。
- * @property targetCache 接続先一覧のローカルキャッシュ。
- * @property targetRepository キャッシュと機種アダプタをまとめた取得口。
+ * @property targetRepository 機種アダプタから接続先一覧を取得する口。
  * @property settings ユーザー設定の永続化。
  * @property registry 機種 ID からアダプタを引くレジストリ。
  * @property switchTarget 接続先切り替えのユースケース。
@@ -35,7 +37,6 @@ import kotlinx.coroutines.SupervisorJob
 class AppContainer(
     val bluetooth: BluetoothAvailabilityChecker,
     val scanner: EarbudsScanner,
-    val targetCache: TargetCache,
     val targetRepository: TargetRepository,
     val settings: SettingsRepository,
     val registry: MultipointAdapterRegistry,
@@ -53,11 +54,18 @@ class AppContainer(
  */
 object ServiceLocator {
 
-    /** キャッシュ用 DataStore のファイル名。設定用とは分ける。 */
-    private const val CACHE_DATASTORE_NAME = "target_cache"
-
     /** 設定用 DataStore のファイル名。 */
     private const val SETTINGS_DATASTORE_NAME = "settings"
+
+    /**
+     * 廃止した接続先キャッシュの DataStore 名。
+     *
+     * 旧バージョンが書き残したファイルを削除するためだけに保持する。
+     * 設定用 DataStore とは別ファイルなので、消しても設定は失われない。
+     */
+    private const val LEGACY_TARGET_CACHE_NAME = "target_cache"
+
+    private const val TAG = "ServiceLocator"
 
     @Volatile
     private var appContainer: AppContainer? = null
@@ -76,10 +84,6 @@ object ServiceLocator {
     /** イヤホン検出。 */
     val scanner: EarbudsScanner
         get() = container.scanner
-
-    /** 接続先一覧のローカルキャッシュ。 */
-    val targetCache: TargetCache
-        get() = container.targetCache
 
     /** 接続先一覧の取得口。 */
     val targetRepository: TargetRepository
@@ -103,14 +107,13 @@ object ServiceLocator {
         if (appContainer != null) return
         val appContext = context.applicationContext
 
-        // DataStore はキャッシュと設定でファイルを分ける。
-        // 同居させるとキャッシュ削除時に設定まで消える恐れがある。
-        val cacheStore = createDataStore(appContext, CACHE_DATASTORE_NAME)
+        // 接続先キャッシュは廃止した。旧バージョンが残したファイルを消す。
+        deleteLegacyTargetCache(appContext)
+
         val settingsStore = createDataStore(appContext, SETTINGS_DATASTORE_NAME)
 
         val bluetooth = AndroidBluetoothAvailabilityChecker(appContext)
         val scanner = AndroidEarbudsScanner(appContext, bluetooth)
-        val targetCache = DataStoreTargetCache(cacheStore)
         val settings = DataStoreSettingsRepository(settingsStore)
 
         // 保護設定はアダプタが同期的に参照する必要があるため、
@@ -123,12 +126,11 @@ object ServiceLocator {
             context = appContext,
             protectionProvider = { protectionCache.current() },
         )
-        val targetRepository = DefaultTargetRepository(registry, targetCache)
+        val targetRepository = DefaultTargetRepository(registry)
 
         appContainer = AppContainer(
             bluetooth = bluetooth,
             scanner = scanner,
-            targetCache = targetCache,
             targetRepository = targetRepository,
             settings = settings,
             registry = registry,
@@ -154,6 +156,27 @@ object ServiceLocator {
             // 保護設定はアダプタが同期的に参照するため、同じキャッシュを共有する。
             protectionCache = dependencies.protectionCache,
         )
+    }
+
+    /**
+     * 廃止した接続先キャッシュのファイルを削除する。
+     *
+     * 旧バージョンは `target_cache` という DataStore に接続先一覧を保存していた。
+     * 読み書きはもう行わないが、放置すると古い接続先情報が端末に残り続ける。
+     * **設定用のファイル（settings）には触れない。**
+     *
+     * 削除に失敗しても起動は止めない（キャッシュが残るだけで動作に影響しない）。
+     */
+    private fun deleteLegacyTargetCache(context: Context) {
+        try {
+            val legacy = context.preferencesDataStoreFile(LEGACY_TARGET_CACHE_NAME)
+            if (legacy.exists() && legacy.delete()) {
+                Log.i(TAG, "廃止した接続先キャッシュを削除した")
+            }
+        } catch (e: Exception) {
+            // 端末識別子などは出さない。失敗しても動作には影響しない。
+            Log.w(TAG, "廃止した接続先キャッシュを削除できなかった")
+        }
     }
 
     private fun createDataStore(context: Context, name: String): DataStore<Preferences> =

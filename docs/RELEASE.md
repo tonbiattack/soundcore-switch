@@ -71,7 +71,7 @@ MSI を実行する。`perUserInstall = true` のため管理者権限は不要�
 | 対象 | パス |
 |---|---|
 | 実行ファイル | `%LOCALAPPDATA%\SoundcoreSwitch\` |
-| 設定・キャッシュ | `%APPDATA%\SoundcoreSwitch\` |
+| 設定 | `%APPDATA%\SoundcoreSwitch\` |
 | ショートカット | スタートメニュー / デスクトップ |
 
 ## 4. リリース作成

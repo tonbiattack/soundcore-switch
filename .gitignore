@@ -12,3 +12,4 @@ captures/
 *.keystore
 *.jks
 *.p12
+measure-result.json

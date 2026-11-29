@@ -108,7 +108,7 @@ LaunchedEffect(lifecycleOwner) {
 | 切り替え後の一覧更新 | `loadTargets` が走り、実状態に更新される（テストで確認） |
 | 取得の競合（古い取得が後から完了） | 順序が保たれ、上書きされない（4シナリオで確認） |
 | 更新の重複実行 | `refreshJob` で抑止されている |
-| キャッシュの読み書き | 取得成功時のみ書き込み、`fromCache` も正しく設定 |
+| キャッシュの読み書き | 当時は取得成功時のみ書き込み、`fromCache` も設定していた（**のちに [#45](https://github.com/tonbiattack/soundcore-switch/issues/45) でキャッシュ自体を廃止**） |
 | トレイと画面の状態共有 | 同じ ViewModel を共有しており一致する |
 | お気に入りの永続化 | ID ベースで保存・復元される |
 

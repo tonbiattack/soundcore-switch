@@ -20,8 +20,8 @@ import com.tonbiattack.soundcoreswitch.domain.repository.TargetRepository
 import com.tonbiattack.soundcoreswitch.domain.usecase.OrderTargetsUseCase
 import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,12 +32,20 @@ import kotlinx.coroutines.launch
  * 画面の状態を組み立てる。
  *
  * 設計方針:
- * - 起動直後はキャッシュだけで即描画し、更新は非同期に行う（仕様書 F-06 / §8）。
+ * - **接続先一覧と接続状態は保存しない。** 起動時・イヤホン変更時・画面復帰時・
+ *   手動更新時に、必ず実機から取得する（Issue #45）。イヤホン側の状態は
+ *   外部端末からの操作でも変わるため、保存した一覧を「現在の状態」として
+ *   表示すると、実際とずれたまま誤操作させる。
+ * - 取得中は [TargetsUiState.Loading]、失敗時は [TargetsUiState.Unavailable] にして
+ *   理由と再試行を出す。古い一覧を残して押せる状態にしない。
  * - 切り替えは [SwitchTargetUseCase] に委譲し、成功の確定はそこで行う。
+ *   さらに**送る前にも一覧を取り直し**、対象がいまも存在するか確かめる。
  * - 送信中は [AppUiState.canSwitch] が false になり、二重送信を防ぐ（仕様書 §5）。
  *
  * 選択の解決は必ず「イヤホン検出の後」に1か所で行う。検出と前回選択の復元を
  * 並行して走らせると、復元が空の一覧を見て失敗する競合が起きるため。
+ *
+ * 永続化するのは**ユーザー設定だけ**（お気に入り・保護・前回選択したイヤホン）。
  *
  * @param scope 画面のライフサイクルに紐づくスコープ。
  * @param now 現在時刻の供給元。テストで固定するために注入する。
@@ -56,6 +64,8 @@ class AppViewModel(
      * アダプタは切断候補を選ぶ時点で保護設定を**同期的に**参照する。
      * そのため、ここでの変更をキャッシュにも反映しないと、
      * 画面で保護してもアダプタには伝わらず保護が効かない。
+     *
+     * これは**ユーザー設定**のメモリ上の写しであり、接続先一覧のキャッシュではない。
      */
     private val protectionCache: ProtectionCache? = null,
     /**
@@ -97,7 +107,7 @@ class AppViewModel(
     /**
      * 画面表示時に呼ぶ。
      *
-     * Bluetooth の状態を確認してから、検出と接続先の読み込みを非同期に開始する。
+     * Bluetooth の状態を確認してから、検出と接続先の取得を非同期に開始する。
      * UI をブロックしない。
      *
      * **画面が前面に戻るたびに呼ばれる。** 設定の復元は初回だけ行い、
@@ -203,11 +213,9 @@ class AppViewModel(
     /**
      * イヤホンを選び直す。
      *
-     * 選択を保存し、そのイヤホンの接続先をキャッシュから即表示してから非同期更新する。
+     * 選択を保存し、そのイヤホンの接続先を実機から取得する。
      */
     fun selectDevice(device: EarbudsDevice) {
-        // 選択が変わったら、進行中の取得結果はすべて古い。捨てる。
-        targetsGeneration++
         _state.update {
             it.copy(
                 selectedDevice = device,
@@ -216,25 +224,26 @@ class AppViewModel(
             )
         }
         scope.launch { settings.setLastSelectedAddress(device.address) }
-        loadTargets(device)
+        fetchTargets(device)
     }
 
-    /** 接続先一覧を再取得する。失敗しても既存の表示は消さない。 */
+    /**
+     * 接続先一覧を実機から取得し直す。
+     *
+     * 取得を始めた時点で、表示中の一覧は「現在の状態」と保証できない。
+     * 古い一覧を残すと、そのまま押せて誤った切り替えを送ってしまうため、
+     * 一覧はローディングに戻す（Issue #45）。
+     */
     fun refresh() {
         if (refreshJob?.isActive == true) return
+        invalidateTargets()
         refreshJob = scope.launch {
             _state.update { it.copy(isRefreshing = true) }
             try {
                 val availability = bluetooth.check()
                 _state.update { it.copy(bluetooth = availability) }
                 if (availability != BluetoothAvailability.Ready) {
-                    targetsGeneration++
-                    _state.update { state ->
-                        val shown = state.targets as? TargetsUiState.Ready
-                        if (shown == null) state else state.copy(
-                            targets = TargetsUiState.Ready(shown.snapshot.asHistorical()),
-                        )
-                    }
+                    showTargetsUnavailable(availability.toFailureReason())
                     return@launch
                 }
 
@@ -253,23 +262,11 @@ class AppViewModel(
                         val devices = scanned.devices
                         // 検出が終わってから選択を解決する。ここが唯一の解決点。
                         val selected = resolveSelection(devices)
-                        if (_state.value.selectedDevice?.address != selected?.address) {
-                            targetsGeneration++
-                        }
-                        _state.update {
-                            val sameDevice = it.selectedDevice?.address == selected?.address
-                            it.copy(
-                                devices = devices,
-                                selectedDevice = selected,
-                                targets = if (sameDevice) it.targets else TargetsUiState.Loading,
-                            )
-                        }
+                        _state.update { it.copy(devices = devices, selectedDevice = selected) }
                         if (selected != null) {
                             // 自動選択された機種も「前回選択」として記憶する（仕様書 F-07）。
                             settings.setLastSelectedAddress(selected.address)
-                            loadTargets(selected)
-                        } else {
-                            _state.update { it.copy(targets = TargetsUiState.Loading) }
+                            fetchTargets(selected)
                         }
                     }
                 }
@@ -292,6 +289,23 @@ class AppViewModel(
 
         _state.update { it.copy(switch = SwitchUiState.InFlight(target.id)) }
         switchJob = scope.launch {
+            // 1. 送る前に実機から取り直す。表示は「取得した時点」の状態であり、
+            //    外部端末からの操作で既に変わっていることがある。古い一覧を根拠に
+            //    切り替えを送ると、意図しない端末を切断しかねない。
+            when (val latest = targetRepository.fetch(device)) {
+                is TargetListResult.Unavailable -> {
+                    failSwitch(device, target, latest.reason)
+                    return@launch
+                }
+                is TargetListResult.Available -> {
+                    val exists = latest.targets.any { it.id.equals(target.id, ignoreCase = true) }
+                    if (!exists) {
+                        failSwitch(device, target, FailureReason.TargetNotFound)
+                        return@launch
+                    }
+                }
+            }
+
             val result = switchTarget.execute(device, target)
             _state.update { state ->
                 when (result) {
@@ -304,7 +318,7 @@ class AppViewModel(
                 }
             }
             // 成功・失敗にかかわらず、表示中の一覧を実際の状態に合わせ直す。
-            loadTargets(device)
+            fetchTargets(device)
 
             // 成功と表示した場合でも、接続先の端末と確立できずに
             // 十数秒で切れることがある。少し待って確認し、
@@ -313,6 +327,21 @@ class AppViewModel(
                 watchRetention(device, result.target)
             }
         }
+    }
+
+    /**
+     * 切り替えを送らずに失敗として表示し、一覧を実機から取り直す。
+     *
+     * 取り直すのは、失敗の理由が「一覧が古い」ことである場合があるため。
+     * 取れなければ [TargetsUiState.Unavailable] になり、古い一覧は残らない。
+     */
+    private fun failSwitch(
+        device: EarbudsDevice,
+        target: MultipointTarget,
+        reason: FailureReason,
+    ) {
+        _state.update { it.copy(switch = SwitchUiState.Failed(target.displayName, reason)) }
+        fetchTargets(device)
     }
 
     /**
@@ -353,7 +382,7 @@ class AppViewModel(
                             ),
                         )
                     }
-                    loadTargets(device)
+                    fetchTargets(device)
                     return@launch
                 }
             }
@@ -366,86 +395,82 @@ class AppViewModel(
     }
 
     /**
-     * キャッシュを即表示してから、最新を非同期取得する。
+     * 表示中の一覧を「最新と保証できない」状態に戻す。
      *
-     * キャッシュ表示中は [TargetSnapshot.fromCache] が true のままにし、
-     * UI が「古い可能性がある」ことを示せるようにする。
+     * 取得を始める前に呼ぶ。古い一覧を残したまま操作させないための措置で、
+     * 表示は [TargetsUiState.Loading] になる。
+     */
+    private fun invalidateTargets() {
+        targetsGeneration++
+        _state.update { state ->
+            if (state.targets == TargetsUiState.Loading) {
+                state
+            } else {
+                state.copy(targets = TargetsUiState.Loading)
+            }
+        }
+    }
+
+    /** 取得できない理由を表示する。古い一覧は残さない。 */
+    private fun showTargetsUnavailable(reason: FailureReason) {
+        targetsGeneration++
+        _state.update { it.copy(targets = TargetsUiState.Unavailable(reason)) }
+    }
+
+    /**
+     * 実機から接続先一覧を取得する。
+     *
+     * キャッシュは読まない。**必ず機種アダプタへ問い合わせる。**
      *
      * **世代番号で古い結果を捨てる。** この関数は呼び出しごとに独立した
      * コルーチンを起動するため、応答が遅い取得が後から完了して
      * 新しい状態を上書きし得る（実機で「切り替えたのに古い一覧に戻る」）。
      * 開始時点の世代を記録し、最新でなければ UI を書き換えない。
      */
-    private fun loadTargets(device: EarbudsDevice) {
+    private fun fetchTargets(device: EarbudsDevice) {
         val generation = ++targetsGeneration
-        scope.launch {
-            val cached = targetRepository.readCached(device)
-            // キャッシュの即時描画も、より新しい要求が出ていれば捨てる。
-            if (cached != null &&
-                generation == targetsGeneration &&
-                _state.value.selectedDevice?.address == device.address
-            ) {
-                _state.update { it.copy(targets = TargetsUiState.Ready(cached.asHistorical())) }
+        _state.update { state ->
+            if (state.selectedDevice?.address != device.address) {
+                state
+            } else {
+                state.copy(targets = TargetsUiState.Loading)
             }
-
+        }
+        scope.launch {
             if (device.connection == ConnectionStatus.DISCONNECTED) {
-                _state.update { state ->
-                    if (generation != targetsGeneration) return@update state
-                    when (val shown = state.targets) {
-                        is TargetsUiState.Ready -> state.copy(
-                            targets = TargetsUiState.Ready(shown.snapshot.asHistorical()),
-                        )
-                        else -> state.copy(targets = TargetsUiState.Unavailable(FailureReason.EarbudsNotConnected))
-                    }
-                }
+                // 切断中と確定しているなら、通信しても取れない。
+                applyTargets(
+                    generation = generation,
+                    device = device,
+                    next = TargetsUiState.Unavailable(FailureReason.EarbudsNotConnected),
+                )
                 return@launch
             }
 
-            when (val fresh = targetRepository.fetch(device)) {
-                is TargetListResult.Unavailable -> {
-                    // より新しい取得が始まっていれば、この結果は古い。捨てる。
-                    if (generation != targetsGeneration) return@launch
-                    // キャッシュを表示できているなら、それを残したまま失敗を伝える。
-                    val shown = _state.value.targets
-                    _state.update {
-                        it.copy(
-                            targets = if (shown is TargetsUiState.Ready) {
-                                TargetsUiState.Ready(shown.snapshot.asHistorical())
-                            } else {
-                                TargetsUiState.Unavailable(fresh.reason)
-                            },
-                        )
-                    }
-                }
-                is TargetListResult.Available -> {
-                    if (generation != targetsGeneration) return@launch
-                    if (_state.value.selectedDevice?.address != device.address) return@launch
-                    // お気に入りを先頭に出す。並び順は安定させる（毎回変わらない）。
-                    val ordered = orderTargets.order(
-                        fresh.targets,
-                        _state.value.favoriteTargetIds,
-                    )
-                    _state.update {
-                        it.copy(
-                            targets = TargetsUiState.Ready(
-                                TargetSnapshot(
-                                    targets = ordered,
-                                    observedAt = now(),
-                                    fromCache = false,
-                                ),
-                            ),
-                        )
-                    }
-                }
+            val next = when (val fresh = targetRepository.fetch(device)) {
+                is TargetListResult.Unavailable -> TargetsUiState.Unavailable(fresh.reason)
+                is TargetListResult.Available -> TargetsUiState.Ready(
+                    TargetSnapshot(
+                        // お気に入りを先頭に出す。並び順は安定させる（毎回変わらない）。
+                        targets = orderTargets.order(
+                            fresh.targets,
+                            _state.value.favoriteTargetIds,
+                        ),
+                        observedAt = now(),
+                    ),
+                )
             }
+            applyTargets(generation = generation, device = device, next = next)
         }
     }
 
-    /**
-     * 選択を決める。優先順位は「現在の選択 → 前回選択 → 先頭」。
-     *
-     * 前回選択の復元をここに置くことで、検出結果が揃う前に復元を試みる競合を避ける。
-     */
+    /** 世代と選択機種がまだ最新の場合だけ、取得結果を画面へ反映する。 */
+    private fun applyTargets(generation: Long, device: EarbudsDevice, next: TargetsUiState) {
+        if (generation != targetsGeneration) return
+        if (_state.value.selectedDevice?.address != device.address) return
+        _state.update { it.copy(targets = next) }
+    }
+
     /**
      * 選択を決める。
      *
@@ -483,4 +508,14 @@ class AppViewModel(
         // 4. 先頭。
         return devices.first()
     }
+}
+
+/** Bluetooth が使えない理由を、表示用の失敗理由へ変換する。 */
+private fun BluetoothAvailability.toFailureReason(): FailureReason = when (this) {
+    BluetoothAvailability.Off -> FailureReason.BluetoothOff
+    BluetoothAvailability.PermissionDenied -> FailureReason.PermissionDenied
+    BluetoothAvailability.NotSupported -> FailureReason.UnsupportedModel
+    is BluetoothAvailability.Unknown -> FailureReason.Unknown
+    // 呼び出し側で Ready は除外している。網羅性のための既定値。
+    BluetoothAvailability.Ready -> FailureReason.Unknown
 }
