@@ -71,18 +71,18 @@ class SelectDisconnectCandidateUseCaseTest {
     }
 
     @Test
-    fun `操作元を特定できない場合でも保護対象以外は候補になる`() {
-        // Android 10 以降、アプリからローカル Bluetooth アドレスは取得できない。
-        // 「特定できない＝中止」にすると Android では切り替えが一切できないため、
-        // 保護対象以外を候補にする。操作元を切った場合は通信断で検出して中止する。
+    fun `操作元を MAC でも名前でも特定できなければ候補を返さない`() {
+        // 2026-12-03: Windows で MAC が取れず名前も渡していなかったため、
+        // 「保護対象以外すべて」を切断候補にしてしまい、自分が動いている PC の
+        // 接続を切った。判断できないときは切らない。
         val selection = useCase.select(
             connected = listOf(thisDevice, pc),
             protection = ProtectionSettings(),
             thisDeviceId = null,
         )
 
-        assertTrue(selection.hasCandidates)
-        assertEquals(2, selection.candidates.size)
+        assertFalse(selection.hasCandidates)
+        assertEquals(DisconnectBlockReason.CannotIdentifyThisDevice, selection.blockReason)
     }
 
     @Test
@@ -142,30 +142,6 @@ class SelectDisconnectCandidateUseCaseTest {
     }
 
     @Test
-    fun `操作元を特定できず自動切断を禁止する設定なら候補を返さない`() {
-        val selection = useCase.select(
-            connected = listOf(thisDevice, pc),
-            protection = ProtectionSettings(neverDisconnectUnknown = true),
-            thisDeviceId = null,
-        )
-
-        assertFalse(selection.hasCandidates)
-        assertEquals(DisconnectBlockReason.CannotIdentifyThisDevice, selection.blockReason)
-    }
-
-    @Test
-    fun `操作元を特定できなくても自動切断を許容する設定なら候補を返す`() {
-        val selection = useCase.select(
-            connected = listOf(thisDevice, pc),
-            protection = ProtectionSettings(neverDisconnectUnknown = false),
-            thisDeviceId = null,
-        )
-
-        assertTrue(selection.hasCandidates)
-        assertEquals(2, selection.candidates.size)
-    }
-
-    @Test
     fun `接続中の端末が無ければ候補を返さない`() {
         val selection = useCase.select(
             connected = emptyList(),
@@ -186,7 +162,8 @@ class SelectDisconnectCandidateUseCaseTest {
         val selection = useCase.select(
             connected = listOf(sameNameA, sameNameB),
             protection = ProtectionSettings(protectedTargetIds = setOf(sameNameA.id)),
-            thisDeviceId = null,
+            // 操作元はどちらでもない端末（ID で判定することの確認）。
+            thisDeviceId = thisDevice.id,
         )
 
         // 保護された A だけが除外される。
