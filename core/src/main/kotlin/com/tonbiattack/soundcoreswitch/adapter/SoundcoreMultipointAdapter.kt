@@ -147,6 +147,15 @@ class SoundcoreMultipointAdapter(
         }
         val protection = runCatching { protectionProvider() }.getOrDefault(ProtectionSettings())
 
+        // 値そのものは残さない（MAC・端末名はログに出さない方針）。
+        logger(
+            "操作元の判定: " + when {
+                thisDeviceId != null -> "MAC で特定"
+                thisDeviceName != null -> "名前で特定"
+                else -> "特定できず（切断は行わない）"
+            },
+        )
+
         return try {
             // 切り替えの判断には完全な一覧だけを使う。
             // 部分取得で判断すると、存在する端末を「無い」と誤認して

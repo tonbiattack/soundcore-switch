@@ -16,8 +16,7 @@ import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
  *   端末名は変更でき、同名の端末も存在し得るため。
  * - 保護された端末は決して候補にしない。
  * - 操作元の端末は候補にしない（切ると通信が途切れて切り替えが成立しない）。
- * - 操作元を特定できない場合、[ProtectionSettings.neverDisconnectUnknown] が true なら
- *   自動切断しない。
+ * - 操作元を特定できない場合は自動切断しない（試して切るのは安全装置にならない）。
  */
 class SelectDisconnectCandidateUseCase {
 
@@ -71,23 +70,18 @@ class SelectDisconnectCandidateUseCase {
 
         // 操作元を特定できない。
         //
-        // Android 10 以降、アプリからローカル Bluetooth アドレスは取得できない
-        // （`BluetoothAdapter.getAddress()` は `02:00:00:00:00:00` を返す）。
-        // そのため「特定できない＝中止」にすると、Android では切り替えが一切できない。
+        // **切断はしない。** 以前は「保護対象以外を1台ずつ試し、切断後に通信が
+        // 途切れたらそれが操作元だった」という方法を採っていたが、これは
+        // **操作元を実際に切る**（切ってから初めて分かる）ため安全装置になっていない。
         //
-        // 代わりに**接続中の端末を1台ずつ試す**。切断して通信が途切れた場合、
-        // その端末が操作元だったことになる。呼び出し側は切断後の一覧取得が
-        // 失敗したら「操作元を切った」と判断して中止する。
-        // 保護された端末は候補から除外済みなので、誤って保護対象を切ることはない。
-        if (protection.neverDisconnectUnknown) {
-            return DisconnectSelection(
-                emptyList(),
-                DisconnectBlockReason.CannotIdentifyThisDevice,
-            )
-        }
-
-        // 自動切断を許容する設定なら、保護対象以外を候補にする。
-        return DisconnectSelection(unprotected, null)
+        // 2026-12-03、Windows 11 + MediaTek アダプタの環境でレジストリから
+        // ローカルアドレスを取得できず、切り替えの再試行時に**この PC 自身の
+        // 接続が切れる**不具合が発生した。誤切断より「切り替えできない」ほうが
+        // 損失が小さいため、特定できない場合は中止する。
+        return DisconnectSelection(
+            emptyList(),
+            DisconnectBlockReason.CannotIdentifyThisDevice,
+        )
     }
 }
 

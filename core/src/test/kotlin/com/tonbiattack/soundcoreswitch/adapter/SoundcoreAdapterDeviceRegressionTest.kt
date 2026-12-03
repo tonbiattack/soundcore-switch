@@ -301,6 +301,41 @@ class SoundcoreAdapterDeviceRegressionTest {
     }
 
     @Test
+    fun `MAC が取れなくても名前で操作元を判定して切断しない`() = runTest {
+        // 2026-12-03: Windows では MAC が取れない環境があり、名前も渡していなかったため
+        // 「操作元が不明」と判定され、この PC 自身が切断候補になっていた。
+        // 名前で操作元を特定できれば、他の端末だけを切る。
+        val transport = SequencedTransport(
+            deviceLists = listOf(
+                listOf(
+                    Triple("F0:00:00:00:00:10", "PIXEL 9", true),
+                    Triple("F0:00:00:00:00:20", "DELLTOWER", true),
+                    Triple("F0:00:00:00:00:21", "OPPO RENO13 A", false),
+                ),
+                listOf(
+                    Triple("F0:00:00:00:00:10", "PIXEL 9", false),
+                    Triple("F0:00:00:00:00:20", "DELLTOWER", true),
+                    Triple("F0:00:00:00:00:21", "OPPO RENO13 A", true),
+                ),
+            ),
+        )
+        val adapter = SoundcoreMultipointAdapter(
+            transport = transport,
+            thisDeviceIdProvider = { null },
+            thisDeviceNameProvider = { "DELLTOWER" },
+        )
+
+        val result = adapter.switchTo(device, target(id = "F0:00:00:00:00:21"))
+
+        // 操作元（DELLTOWER）ではなく、もう1台（PIXEL 9）を切って接続できていること。
+        assertTrue("切り替えが成立すること: $result", result is SwitchResult.Confirmed)
+        val disconnectCommand =
+            ((SoundcoreProtocol.Cmd.DISCONNECT_DEVICE[0].toInt() and 0xFF) shl 8) or
+                (SoundcoreProtocol.Cmd.DISCONNECT_DEVICE[1].toInt() and 0xFF)
+        assertTrue("他の端末を切断していない", disconnectCommand in transport.sentCommands)
+    }
+
+    @Test
     fun `接続の反映に時間がかかっても成功を確認できる`() = runTest {
         // 実機では接続コマンド送信直後の再取得では、まだ反映されていないことがあった。
         // 数回確認することで成功を検出できること。
@@ -370,7 +405,7 @@ class SoundcoreAdapterDeviceRegressionTest {
         val adapter = SoundcoreMultipointAdapter(
             transport = transport,
             thisDeviceIdProvider = { null },
-            protectionProvider = { ProtectionSettings(neverDisconnectUnknown = true) },
+            protectionProvider = { ProtectionSettings() },
         )
 
         val result = adapter.switchTo(device, target(id = "F0:00:00:00:00:21"))

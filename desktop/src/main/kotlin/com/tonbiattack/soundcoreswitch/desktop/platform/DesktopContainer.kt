@@ -71,6 +71,14 @@ class DesktopContainer {
     val protectionCache: ProtectionCache = ProtectionCache(settings)
 
     /**
+     * アダプタの診断ログ。`%APPDATA%\SoundcoreSwitch\adapter.log`。
+     *
+     * 「切断候補を選べない」「切断後に通信が途切れた」等の判断理由を残す。
+     * 記録する内容は伏字化済みのものだけで、個人情報や MAC は書かない。
+     */
+    private val adapterLog: AdapterLog = AdapterLog(File(storageDir, ADAPTER_LOG_FILE_NAME))
+
+    /**
      * 機種 ID からアダプタを引くレジストリ。
      *
      * 実機検証が完了した機種だけを登録する。登録と
@@ -82,9 +90,11 @@ class DesktopContainer {
      */
     val registry: MultipointAdapterRegistry = run {
         val transport = SoundcoreRfcommTransport()
-        // 接続上限に達したとき、この端末自身を切断しないために ID を渡す。
-        // Windows の Bluetooth アドレスは取得しにくいため、名前で照合する。
-        val thisDeviceId = { localBluetoothAddress() }
+        // 接続上限に達したとき、**この PC 自身を切断しない**ために ID（MAC）を渡す。
+        // Windows のアドレスは Win32 の `BluetoothGetRadioInfo` から取る
+        // （レジストリは環境によって値が存在しない。WindowsBluetoothRadio 参照）。
+        val thisDeviceId = { WindowsBluetoothRadio.localAddress() }
+        val thisDeviceName = { WindowsBluetoothRadio.localName() }
         val protection = { protectionCache.current() }
         DefaultMultipointAdapterRegistry(
             mapOf(
@@ -92,13 +102,17 @@ class DesktopContainer {
                 SoundcoreMultipointAdapter.MODEL_ID to SoundcoreMultipointAdapter(
                     transport = transport,
                     thisDeviceIdProvider = thisDeviceId,
+                    thisDeviceNameProvider = thisDeviceName,
                     protectionProvider = protection,
+                    logger = adapterLog::write,
                 ),
                 // Space A40 (A3936)。2026-11-17 に実機で一覧取得・切断・接続を確認。
                 SoundcoreMultipointAdapter.SPACE_A40_MODEL_ID to SoundcoreMultipointAdapter(
                     transport = transport,
                     thisDeviceIdProvider = thisDeviceId,
+                    thisDeviceNameProvider = thisDeviceName,
                     protectionProvider = protection,
+                    logger = adapterLog::write,
                 ),
             ),
         )
@@ -136,37 +150,13 @@ class DesktopContainer {
     fun close() {
         // 現時点で解放が必要なリソースは無い。
     }
-
-    /**
-     * この PC の Bluetooth アドレス。
-     *
-     * 接続先一覧の ID と照合して「操作元の端末」を特定するために使う。
-     * **名前ではなく MAC で判定する**（端末名は変更でき、同名もあり得るため）。
-     *
-     * Windows のローカル Bluetooth アドレスは Win32 API から取得しにくい。
-     * 取得できなければ null を返し、呼び出し側は安全側（自動切断しない）に倒れる。
-     */
-    private fun localBluetoothAddress(): String? = runCatching {
-        // レジストリからローカルラジオのアドレスを読む。
-        // 取得できなければ null（安全側に倒れる）。
-        val process = ProcessBuilder(
-            "reg", "query",
-            "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\\{00000000-0000-0000-0000-000000000000}",
-            "/v", "BluetoothAddress",
-        ).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().readText()
-        process.waitFor()
-        // 例: "    BluetoothAddress    REG_BINARY    54439D8AF4"
-        val match = Regex("BluetoothAddress\\s+REG_BINARY\\s+([0-9A-Fa-f]+)").find(output)
-        val hex = match?.groupValues?.get(1) ?: return null
-        if (hex.length != 12) return null
-        // リトルエンディアンで格納されているため、バイト単位で逆順にする。
-        hex.chunked(2).reversed().joinToString(":").uppercase()
-    }.getOrNull()
 }
 
 /** 廃止した接続先キャッシュのファイル名。旧バージョンが残したものを削除するためだけに持つ。 */
 private const val LEGACY_CACHE_FILE_NAME = "target_cache.properties"
+
+/** アダプタの診断ログのファイル名。 */
+private const val ADAPTER_LOG_FILE_NAME = "adapter.log"
 
 /** 設定のファイル名。 */
 private const val SETTINGS_FILE_NAME = "settings.properties"
@@ -309,13 +299,6 @@ private class PropertiesSettingsRepository(
                     ?.filter { it.isNotBlank() }
                     ?.toSet()
                     .orEmpty(),
-                // 旧既定値（true）は切り替えを塞ぐため、読み込み時に false へ移行する。
-                // この設定を変更する UI は無いので、保存値は旧既定値と判断できる。
-                neverDisconnectUnknown = properties
-                    ?.getProperty(KEY_NEVER_DISCONNECT_UNKNOWN)
-                    ?.toBooleanStrictOrNull()
-                    ?.takeIf { properties.getProperty(KEY_PROTECTION_MIGRATED) == "true" }
-                    ?: false,
             )
         } catch (e: CancellationException) {
             throw e
@@ -332,12 +315,6 @@ private class PropertiesSettingsRepository(
                     KEY_PROTECTED_TARGETS,
                     settings.protectedTargetIds.joinToString(SEPARATOR),
                 )
-                properties.setProperty(
-                    KEY_NEVER_DISCONNECT_UNKNOWN,
-                    settings.neverDisconnectUnknown.toString(),
-                )
-                // 明示的に保存した値は移行済みとして扱う。
-                properties.setProperty(KEY_PROTECTION_MIGRATED, "true")
                 storeProperties(file, properties)
             } catch (e: CancellationException) {
                 throw e
@@ -354,12 +331,6 @@ private class PropertiesSettingsRepository(
 
         /** 保護された接続先 ID（MAC）。 */
         const val KEY_PROTECTED_TARGETS = "protected_targets"
-
-        /** 操作元を特定できない場合に自動切断を禁止するか。 */
-        const val KEY_NEVER_DISCONNECT_UNKNOWN = "never_disconnect_unknown"
-
-        /** 保護設定の移行を完了したか。旧既定値の書き換えを1回だけ行うためのフラグ。 */
-        const val KEY_PROTECTION_MIGRATED = "protection_migrated_v2"
 
         /** 複数 ID の区切り。MAC に現れない文字を使う。 */
         const val SEPARATOR = ","

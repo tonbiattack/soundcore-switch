@@ -101,8 +101,8 @@ fun FailureReason.toMessage(): FailureMessage = when (this) {
         DisconnectBlockReason.CannotIdentifyThisDevice -> FailureMessage(
             title = "切り替えできません",
             detail = "どの接続先がこの端末か特定できませんでした。" +
-                "誤って必要な端末を切断しないため、切り替えを中止しました。" +
-                "純正アプリで現在の接続先を確認してください。",
+                "誤ってこの端末の接続を切るのを避けるため、切り替えを中止しました。" +
+                "イヤホン側（純正アプリなど）で1台を切断してから、もう一度お試しください。",
         )
         DisconnectBlockReason.CutThisDevice -> FailureMessage(
             title = "この端末の接続を切ってしまいました",

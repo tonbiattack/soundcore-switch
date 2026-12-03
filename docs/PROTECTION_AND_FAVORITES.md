@@ -39,14 +39,21 @@
 ## 4. 操作元の特定方法
 
 プロトコルは「どの接続先が操作元か」を返さないため、プラットフォームごとに取得する。
+MAC アドレスで判定できなければ**端末名**で照合する。どちらも取れない場合は中止する。
 
 | プラットフォーム | 取得方法 | 取得できない場合 |
 |---|---|---|
-| Android | `BluetoothAdapter.getAddress()` をリフレクションで取得 | 中止（安全側） |
-| Windows | レジストリの `BluetoothAddress` を読む | 中止（安全側） |
+| Android | `localBluetoothAddress()`（リフレクション）。取れなければ `BluetoothAdapter.name` | MAC が取れなければ名前で照合。どちらも無ければ中止 |
+| Windows | `BluetoothGetRadioInfo`（Win32, `WindowsBluetoothRadio.localAddress()`）。名前は `localName()` | 中止（安全側） |
 
 Android 6.0 以降、`getAddress()` は `02:00:00:00:00:00` を返すため使えない。
-リフレクションで取得し、取得できなければ null を返して安全側に倒す。
+リフレクションで取得し、取得できなければ null を返して名前で照合する。
+
+> **2026-12-03 の不具合**: Windows でレジストリの `BluetoothAddress` が存在する環境を前提に
+> していたため、値が無い環境（実測: Windows 11 + MediaTek Bluetooth）では MAC も名前も
+> 取れず「操作元が不明」と判定されていた。この状態で接続上限に達すると保護対象以外の
+> **すべて**を切断候補にしていたため、自分が動いている PC の接続を切ってしまった。
+> 現在は MAC → 名前 → 中止の順で判定し、どちらも取れない場合は切断しない。
 
 ## 5. お気に入り
 
@@ -82,6 +89,14 @@ Android 6.0 以降、`getAddress()` は `02:00:00:00:00:00` を返すため使�
 `SoundcoreMultipointAdapter` は切断候補の選択を
 `SelectDisconnectCandidateUseCase` に委譲する。アダプタ自身は判定しない。
 
+操作元の特定はプラットフォーム側の供給元が行う。Windows は
+`WindowsBluetoothRadio`（Win32 `BluetoothGetRadioInfo`）、Android は
+`DefaultMultipointAdapterRegistry` の `localBluetoothAddress` / `localBluetoothName`。
+アダプタは判定結果（MAC で特定／名前で特定／特定できず）を診断ログに残す。
+
+Windows の診断ログは `%APPDATA%\SoundcoreSwitch\adapter.log`。
+MAC アドレスや端末名そのものは書かない（伏字化済みの文字列だけを渡す）。
+
 ## 7. テスト
 
 | テスト | 検証内容 |
@@ -94,4 +109,6 @@ Android 6.0 以降、`getAddress()` は `02:00:00:00:00:00` を返すため使�
 
 - 実機での保護設定の永続化（再起動後の復元）
 - Android 実機での操作元 MAC 取得（リフレクションが通るか）
-- Windows での操作元 MAC 取得（レジストリのパスが環境により異なる可能性）
+- Android 実機で端末名が接続先一覧の表示名と一致しない場合（中止になること）の確認
+- Windows の `BluetoothGetRadioInfo` が Bluetooth 無効時・ラジオ無しで null を返すこと（単体テストは取得できた場合のみ検証）
+- Windows 実機で「切り替え失敗→再試行」しても自分自身を切断しないことの確認
