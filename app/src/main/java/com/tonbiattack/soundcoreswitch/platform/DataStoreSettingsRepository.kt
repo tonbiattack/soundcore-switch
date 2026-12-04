@@ -2,9 +2,12 @@ package com.tonbiattack.soundcoreswitch.platform
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
+import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
 import com.tonbiattack.soundcoreswitch.domain.repository.SettingsRepository
 import kotlinx.coroutines.CancellationException
@@ -93,6 +96,56 @@ class DataStoreSettingsRepository(
         }
     }
 
+    override suspend fun connectionPriority(): ConnectionPriority =
+        try {
+            val raw = dataStore.data.first()[KEY_PRIORITY].orEmpty()
+            ConnectionPriority(
+                raw.split(SEPARATOR).map { it.trim() }.filter { it.isNotEmpty() },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ConnectionPriority()
+        }
+
+    override suspend fun setConnectionPriority(priority: ConnectionPriority) {
+        try {
+            dataStore.edit { prefs ->
+                prefs[KEY_PRIORITY] = priority.orderedTargetIds.joinToString(SEPARATOR)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 保存失敗でアプリを止めない。
+        }
+    }
+
+    override suspend fun autoSwitchSettings(): AutoSwitchSettings =
+        try {
+            val prefs = dataStore.data.first()
+            AutoSwitchSettings(
+                enabled = prefs[KEY_AUTO_SWITCH_ENABLED] ?: false,
+                runWhenAudioStateUnknown = prefs[KEY_AUTO_SWITCH_UNKNOWN_AUDIO] ?: false,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AutoSwitchSettings()
+        }
+
+    override suspend fun setAutoSwitchSettings(settings: AutoSwitchSettings) {
+        try {
+            dataStore.edit { prefs ->
+                prefs[KEY_AUTO_SWITCH_ENABLED] = settings.enabled
+                prefs[KEY_AUTO_SWITCH_UNKNOWN_AUDIO] = settings.runWhenAudioStateUnknown
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 保存失敗でアプリを止めない。
+        }
+    }
+
     private companion object {
         val KEY_LAST_SELECTED_ADDRESS = stringPreferencesKey("last_selected_address")
 
@@ -101,5 +154,19 @@ class DataStoreSettingsRepository(
 
         /** 保護された接続先 ID（MAC）。 */
         val KEY_PROTECTED_TARGETS = stringSetPreferencesKey("protected_targets")
+
+        /** 優先順位（先頭が最優先）。MAC をこの区切りで連結して保存する。 */
+        val KEY_PRIORITY = stringPreferencesKey("connection_priority")
+
+        val KEY_AUTO_SWITCH_ENABLED = booleanPreferencesKey("auto_switch_enabled")
+        val KEY_AUTO_SWITCH_UNKNOWN_AUDIO = booleanPreferencesKey("auto_switch_unknown_audio")
+
+        /**
+         * 優先順位の区切り。
+         *
+         * MAC には含まれない文字を使う（`,` や `;` は環境によって紛れる）。
+         */
+        const val SEPARATOR = "|"
     }
 }
+

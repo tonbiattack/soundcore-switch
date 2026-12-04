@@ -4,8 +4,13 @@ import com.tonbiattack.soundcoreswitch.domain.adapter.BluetoothAvailability
 import com.tonbiattack.soundcoreswitch.domain.adapter.BluetoothAvailabilityChecker
 import com.tonbiattack.soundcoreswitch.domain.adapter.EarbudsScanner
 import com.tonbiattack.soundcoreswitch.domain.adapter.ScanResult
+import com.tonbiattack.soundcoreswitch.domain.model.AudioActivity
+import com.tonbiattack.soundcoreswitch.domain.model.AudioActivityMonitor
+import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
+import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
+import com.tonbiattack.soundcoreswitch.domain.model.MacAddress
 import com.tonbiattack.soundcoreswitch.domain.model.FailureReason
 import com.tonbiattack.soundcoreswitch.domain.model.MultipointTarget
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
@@ -17,7 +22,12 @@ import com.tonbiattack.soundcoreswitch.domain.model.TargetsUiState
 import com.tonbiattack.soundcoreswitch.domain.repository.ProtectionCache
 import com.tonbiattack.soundcoreswitch.domain.repository.SettingsRepository
 import com.tonbiattack.soundcoreswitch.domain.repository.TargetRepository
+import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchDecision
+import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchInput
+import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchRuntime
+import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchSkipReason
 import com.tonbiattack.soundcoreswitch.domain.usecase.OrderTargetsUseCase
+import com.tonbiattack.soundcoreswitch.domain.usecase.PlanAutoSwitchUseCase
 import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -27,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.Instant
 
 /**
  * 画面の状態を組み立てる。
@@ -80,6 +91,23 @@ class AppViewModel(
      * 0 以下にすると再確認しない（テストや即応性を優先する場合）。
      */
     private val retentionWatchMillis: Long = 15_000,
+    /** 自動切り替えの判定。純粋な関数なので既定値で動く。 */
+    private val planAutoSwitch: PlanAutoSwitchUseCase = PlanAutoSwitchUseCase(),
+    /**
+     * 音声の再生・通話状態の取得元。
+     *
+     * 取得できないプラットフォームでは [AudioActivity.Unknown] を返す。
+     * 不明なときに実行しないのが既定（安全側）。
+     */
+    private val audioActivity: AudioActivityMonitor = AudioActivityMonitor { AudioActivity.Unknown },
+    /** 操作元（この端末）の Bluetooth アドレス。 */
+    private val localDeviceId: () -> String? = { null },
+    /** 操作元（この端末）の Bluetooth 名。MAC を取れない環境のフォールバック。 */
+    private val localDeviceName: () -> String? = { null },
+    /** 手動で切り替えたあと、自動切り替えを保留する時間。 */
+    private val manualOverrideMillis: Long = 10 * 60_000,
+    /** イヤホンが同時に接続できる台数。 */
+    private val maxConnections: Int = 2,
 ) {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -89,6 +117,12 @@ class AppViewModel(
 
     /** 切り替え後に接続の維持を確認するジョブ。 */
     private var retentionJob: Job? = null
+
+    /** 自動切り替えの実行ジョブ。 */
+    private var autoSwitchJob: Job? = null
+
+    /** 自動切り替えの実行履歴（一時停止・手動優先・冷却・失敗回数）。 */
+    private var autoSwitchRuntime = AutoSwitchRuntime()
 
     /** 設定を復元済みか。画面復帰のたびに復元し直さないためのフラグ。 */
     private var preferencesRestored = false
@@ -135,10 +169,21 @@ class AppViewModel(
         val favorites = runCatching { settings.favoriteTargetIds() }.getOrDefault(emptySet())
         val protection = runCatching { settings.protectionSettings() }
             .getOrDefault(ProtectionSettings())
+        val priority = runCatching { settings.connectionPriority() }
+            .getOrDefault(ConnectionPriority())
+        val autoSwitch = runCatching { settings.autoSwitchSettings() }
+            .getOrDefault(AutoSwitchSettings())
         _state.update {
             it.copy(
                 favoriteTargetIds = favorites,
                 protectedTargetIds = protection.protectedTargetIds,
+                priority = priority,
+                autoSwitch = autoSwitch,
+                autoSwitchStatus = if (autoSwitch.enabled) {
+                    AutoSwitchStatus.Idle
+                } else {
+                    AutoSwitchStatus.Inactive
+                },
             )
         }
         // アダプタが参照するキャッシュを復元した内容に合わせる。
@@ -288,6 +333,11 @@ class AppViewModel(
         if (switchJob?.isActive == true) return
 
         _state.update { it.copy(switch = SwitchUiState.InFlight(target.id)) }
+        // 手動の操作は自動制御より優先する。直後に自動で戻されると
+        // 「押したのに戻る」という不可解な挙動になるため、一定時間は保留する。
+        autoSwitchRuntime = autoSwitchRuntime.copy(
+            manualOverrideUntil = Instant.ofEpochMilli(now() + manualOverrideMillis),
+        )
         switchJob = scope.launch {
             // 1. 送る前に実機から取り直す。表示は「取得した時点」の状態であり、
             //    外部端末からの操作で既に変わっていることがある。古い一覧を根拠に
@@ -306,6 +356,7 @@ class AppViewModel(
                 }
             }
 
+            // 手動の切り替えでは切断対象を指定しない（アダプタが安全側で選ぶ）。
             val result = switchTarget.execute(device, target)
             _state.update { state ->
                 when (result) {
@@ -469,6 +520,163 @@ class AppViewModel(
         if (generation != targetsGeneration) return
         if (_state.value.selectedDevice?.address != device.address) return
         _state.update { it.copy(targets = next) }
+        maybeAutoSwitch(device)
+    }
+
+    /**
+     * 自動切り替えを判定し、必要なら実行する。
+     *
+     * 接続先一覧を実機から取り直した直後に呼ぶ。一覧を取得できていない
+     * 状態では判定しない（古い状態をもとに切断しない）。
+     *
+     * 判定そのものは [PlanAutoSwitchUseCase] に閉じており、ここは
+     * 設定・優先順位・音声状態を渡して、結果を実行に移すだけにする。
+     */
+    private fun maybeAutoSwitch(device: EarbudsDevice) {
+        val current = _state.value
+        val snapshot = (current.targets as? TargetsUiState.Ready)?.snapshot ?: return
+        if (!current.autoSwitch.enabled) return
+        if (switchJob?.isActive == true) return
+        if (autoSwitchJob?.isActive == true) return
+
+        val input = AutoSwitchInput(
+            snapshot = snapshot,
+            priority = current.priority,
+            settings = current.autoSwitch,
+            audio = audioActivity.current(),
+            thisDeviceId = localDeviceId(),
+            thisDeviceName = localDeviceName(),
+            maxConnections = maxConnections,
+            protectedTargetIds = current.protectedTargetIds,
+            now = Instant.ofEpochMilli(now()),
+            runtime = autoSwitchRuntime,
+        )
+
+        when (val decision = planAutoSwitch.plan(input)) {
+            is AutoSwitchDecision.NothingToDo -> {
+                _state.update { it.copy(autoSwitchStatus = AutoSwitchStatus.Idle) }
+            }
+            is AutoSwitchDecision.Skip -> {
+                _state.update {
+                    it.copy(
+                        autoSwitchStatus = if (decision.reason == AutoSwitchSkipReason.Paused) {
+                            AutoSwitchStatus.Paused
+                        } else {
+                            AutoSwitchStatus.Waiting(decision.reason)
+                        },
+                    )
+                }
+            }
+            is AutoSwitchDecision.Switch -> performAutoSwitch(device, decision)
+        }
+    }
+
+    /**
+     * 自動切り替えを実行し、結果を記録する。
+     *
+     * 成否はコマンドの応答ではなく、一覧を取り直した状態で判定する
+     * （プロジェクトの原則）。失敗したら、切った端末を戻す試みはせず、
+     * 冷却時間を置いて同じ操作を繰り返さない。
+     */
+    private fun performAutoSwitch(device: EarbudsDevice, decision: AutoSwitchDecision.Switch) {
+        val target = (_state.value.targets as? TargetsUiState.Ready)
+            ?.snapshot
+            ?.targets
+            ?.firstOrNull { MacAddress.sameDevice(it.id, decision.targetId) }
+            ?: return
+
+        autoSwitchJob = scope.launch {
+            val result = switchTarget.execute(device, target, decision.victimId)
+            fetchTargets(device)
+            when (result) {
+                is SwitchResult.Confirmed -> {
+                    autoSwitchRuntime = planAutoSwitch.recordSuccess(
+                        autoSwitchRuntime,
+                        decision.targetId,
+                        Instant.ofEpochMilli(now()),
+                    )
+                    _state.update {
+                        it.copy(
+                            autoSwitchStatus = AutoSwitchStatus.Switched(target.displayName),
+                        )
+                    }
+                }
+                is SwitchResult.Failed -> {
+                    autoSwitchRuntime = planAutoSwitch.recordFailure(
+                        autoSwitchRuntime,
+                        decision.targetId,
+                        Instant.ofEpochMilli(now()),
+                    )
+                    _state.update {
+                        it.copy(autoSwitchStatus = AutoSwitchStatus.Failed(result.reason))
+                    }
+                }
+            }
+        }
+    }
+
+    /** 自動切り替えを一時停止・再開する。 */
+    fun setAutoPaused(paused: Boolean) {
+        autoSwitchRuntime = autoSwitchRuntime.copy(
+            pausedUntil = if (paused) {
+                Instant.ofEpochMilli(now() + PAUSE_MILLIS)
+            } else {
+                Instant.EPOCH
+            },
+        )
+        _state.update {
+            it.copy(
+                isAutoPaused = paused,
+                autoSwitchStatus = when {
+                    !it.autoSwitch.enabled -> AutoSwitchStatus.Inactive
+                    paused -> AutoSwitchStatus.Paused
+                    else -> AutoSwitchStatus.Idle
+                },
+            )
+        }
+        _state.value.selectedDevice?.let { maybeAutoSwitch(it) }
+    }
+
+    /** 自動切り替えの有効・無効を切り替える。 */
+    fun setAutoSwitchEnabled(enabled: Boolean) {
+        val next = _state.value.autoSwitch.copy(enabled = enabled)
+        _state.update {
+            it.copy(
+                autoSwitch = next,
+                autoSwitchStatus = if (enabled) AutoSwitchStatus.Idle else AutoSwitchStatus.Inactive,
+            )
+        }
+        scope.launch { runCatching { settings.setAutoSwitchSettings(next) } }
+        if (enabled) {
+            _state.value.selectedDevice?.let { maybeAutoSwitch(it) }
+        }
+    }
+
+    /** 音声状態が不明なときにも実行するかを切り替える。 */
+    fun setRunWhenAudioStateUnknown(enabled: Boolean) {
+        val next = _state.value.autoSwitch.copy(runWhenAudioStateUnknown = enabled)
+        _state.update { it.copy(autoSwitch = next) }
+        scope.launch { runCatching { settings.setAutoSwitchSettings(next) } }
+    }
+
+    /**
+     * 優先順位を1つ上・下へ動かす。
+     *
+     * 一覧に無い接続先は順位を持たないため、動かす対象は一覧の並びから決める。
+     */
+    fun movePriority(targetId: String, up: Boolean) {
+        val current = _state.value
+        val existing = (current.targets as? TargetsUiState.Ready)
+            ?.snapshot
+            ?.targets
+            ?.map { it.id }
+            .orEmpty()
+        val base = ConnectionPriority(current.priority.arrange(existing))
+        val next = if (up) base.moveUp(targetId) else base.moveDown(targetId)
+        if (next.orderedTargetIds == current.priority.orderedTargetIds) return
+        _state.update { it.copy(priority = next) }
+        scope.launch { runCatching { settings.setConnectionPriority(next) } }
+        _state.value.selectedDevice?.let { maybeAutoSwitch(it) }
     }
 
     /**
@@ -510,6 +718,9 @@ class AppViewModel(
     }
 }
 
+/** 一時停止の長さ。 */
+private const val PAUSE_MILLIS = 60 * 60_000L
+
 /** Bluetooth が使えない理由を、表示用の失敗理由へ変換する。 */
 private fun BluetoothAvailability.toFailureReason(): FailureReason = when (this) {
     BluetoothAvailability.Off -> FailureReason.BluetoothOff
@@ -519,3 +730,7 @@ private fun BluetoothAvailability.toFailureReason(): FailureReason = when (this)
     // 呼び出し側で Ready は除外している。網羅性のための既定値。
     BluetoothAvailability.Ready -> FailureReason.Unknown
 }
+
+
+
+

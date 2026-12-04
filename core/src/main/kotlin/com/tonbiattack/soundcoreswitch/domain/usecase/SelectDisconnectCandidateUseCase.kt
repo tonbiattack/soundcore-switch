@@ -1,6 +1,7 @@
 package com.tonbiattack.soundcoreswitch.domain.usecase
 
 import com.tonbiattack.soundcoreswitch.domain.model.DisconnectBlockReason
+import com.tonbiattack.soundcoreswitch.domain.model.MacAddress
 import com.tonbiattack.soundcoreswitch.domain.model.MultipointTarget
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
 
@@ -49,8 +50,10 @@ class SelectDisconnectCandidateUseCase {
         }
 
         // 操作元を特定できているなら、それを除く。
+        // 一覧の MAC は OS の値とバイト順が逆になっているため、並びの違いを吸収して比べる
+        // （docs/RESEARCH.md §9.2）。
         if (thisDeviceId != null) {
-            val others = unprotected.filter { !it.id.equals(thisDeviceId, ignoreCase = true) }
+            val others = unprotected.filter { !MacAddress.sameDevice(it.id, thisDeviceId) }
             if (others.isEmpty()) {
                 return DisconnectSelection(emptyList(), DisconnectBlockReason.OnlyThisDevice)
             }

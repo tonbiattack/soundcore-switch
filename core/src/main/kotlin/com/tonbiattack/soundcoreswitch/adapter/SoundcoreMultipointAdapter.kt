@@ -5,6 +5,7 @@ import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.DisconnectBlockReason
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
 import com.tonbiattack.soundcoreswitch.domain.model.FailureReason
+import com.tonbiattack.soundcoreswitch.domain.model.MacAddress
 import com.tonbiattack.soundcoreswitch.domain.model.MultipointTarget
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
 import com.tonbiattack.soundcoreswitch.domain.model.SwitchResult
@@ -132,6 +133,7 @@ class SoundcoreMultipointAdapter(
     override suspend fun switchTo(
         device: EarbudsDevice,
         target: MultipointTarget,
+        disconnectCandidateId: String?,
     ): SwitchResult {
         val modelCode = SoundcoreUuids.modelCodeOf(device.model.id)
             ?: return SwitchResult.Failed(FailureReason.UnsupportedModel)
@@ -221,8 +223,18 @@ class SoundcoreMultipointAdapter(
 
                 // 切断は対象によって拒否されることがある（実機で確認）。
                 // 拒否された場合は次の候補を試す。1台も切れなければ失敗として返す。
+                //
+                // 優先順位の下位を狙って呼び出し側が候補を指定してきた場合は、
+                // その端末を先に試す（保護・自分自身は候補に含まれない）。
+                val candidates = if (disconnectCandidateId == null) {
+                    selection.candidates
+                } else {
+                    selection.candidates.sortedBy {
+                        if (MacAddress.sameDevice(it.id, disconnectCandidateId)) 0 else 1
+                    }
+                }
                 var freed = false
-                for (victim in selection.candidates) {
+                for (victim in candidates) {
                     sendCommand(
                         mac = device.address,
                         modelCode = modelCode,
@@ -547,3 +559,5 @@ internal fun guessKind(name: String): TargetKind {
         else -> TargetKind.UNKNOWN
     }
 }
+
+

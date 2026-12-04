@@ -28,7 +28,11 @@ class SwitchTargetUseCase(
     private val registry: MultipointAdapterRegistry,
     private val bluetooth: BluetoothAvailabilityChecker,
 ) {
-    suspend fun execute(device: EarbudsDevice, target: MultipointTarget): SwitchResult {
+    suspend fun execute(
+        device: EarbudsDevice,
+        target: MultipointTarget,
+        disconnectCandidateId: String? = null,
+    ): SwitchResult {
         // 1. 前提条件。未対応機種では決して要求を送らない。
         if (!device.supportLevel.allowsSwitching) {
             return SwitchResult.Failed(FailureReason.UnsupportedModel)
@@ -56,7 +60,8 @@ class SwitchTargetUseCase(
             ?: return SwitchResult.Failed(FailureReason.UnsupportedModel)
 
         // 2. 切り替え要求。アダプタ自身も確認するが、ここでは結果を鵜呑みにしない。
-        when (val sent = adapter.switchTo(device, target)) {
+        
+        when (val sent = adapter.switchTo(device, target, disconnectCandidateId)) {
             is SwitchResult.Failed -> return sent
             is SwitchResult.Confirmed -> Unit
         }
@@ -102,3 +107,4 @@ class SwitchTargetUseCase(
         }
     }
 }
+

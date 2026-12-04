@@ -74,6 +74,7 @@ class AppViewModelRetentionTest {
         override suspend fun switchTo(
             device: EarbudsDevice,
             target: MultipointTarget,
+            disconnectCandidateId: String?,
         ): SwitchResult = SwitchResult.Confirmed(target)
     }
 

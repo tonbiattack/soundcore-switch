@@ -28,6 +28,7 @@ Soundcore Switch の設計・調査・検証の記録。
 | [VERIFICATION_A40.md](./VERIFICATION_A40.md) | Space A40 固有の知見（応答と実効果の食い違い等） | A40 で検証したとき |
 | [MEASUREMENT.md](./MEASUREMENT.md) | 計測値・異常系テスト・ログの安全性 | 計測したとき |
 | [PROTECTION_AND_FAVORITES.md](./PROTECTION_AND_FAVORITES.md) | 接続先の保護とお気に入り（誤切断の防止） | 保護・お気に入りを変えるとき |
+| [AUTO_SWITCH.md](./AUTO_SWITCH.md) | 接続先の優先順位と自動切り替え（安全側の条件・ループ防止） | 自動制御を変えるとき |
 | [FRESHNESS_INVESTIGATION.md](./FRESHNESS_INVESTIGATION.md) | 「最新が反映されない」不具合の調査記録 | 状態更新の経路を変えるとき |
 | [SWITCH_STABILITY.md](./SWITCH_STABILITY.md) | 切り替えが不安定な問題の調査記録 | 待ち時間・再試行を変えるとき |
 | [SWITCH_DROP_INVESTIGATION.md](./SWITCH_DROP_INVESTIGATION.md) | 切り替え直後に切断される現象の実機調査 | 接続が続かない報告を受けたとき |
@@ -62,3 +63,4 @@ Soundcore Switch の設計・調査・検証の記録。
 | 他メーカー端末でのプロファイル API の挙動 | [VERIFICATION_ANDROID.md](./VERIFICATION_ANDROID.md) §6 |
 | 3台以上の同時接続に対応する機種での挙動 | [SUPPORT_MATRIX.md](./SUPPORT_MATRIX.md) |
 | 実機での起動時間・タップ数の計測 | [MEASUREMENT.md](./MEASUREMENT.md) §7.4 |
+

@@ -9,6 +9,8 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import com.tonbiattack.soundcoreswitch.domain.adapter.BluetoothAvailabilityChecker
 import com.tonbiattack.soundcoreswitch.domain.adapter.EarbudsScanner
 import com.tonbiattack.soundcoreswitch.domain.adapter.MultipointAdapterRegistry
+import com.tonbiattack.soundcoreswitch.domain.model.AudioActivity
+import com.tonbiattack.soundcoreswitch.domain.model.AudioActivityMonitor
 import com.tonbiattack.soundcoreswitch.domain.repository.ProtectionCache
 import com.tonbiattack.soundcoreswitch.domain.repository.SettingsRepository
 import com.tonbiattack.soundcoreswitch.domain.repository.TargetRepository
@@ -70,6 +72,14 @@ object ServiceLocator {
     @Volatile
     private var appContainer: AppContainer? = null
 
+    /** 音声状態の取得元。初期化前は「不明」を返す。 */
+    private var audioActivityMonitor: AudioActivityMonitor =
+        AudioActivityMonitor { AudioActivity.Unknown }
+
+    /** 初期化時の applicationContext。自端末の Bluetooth 情報の取得に使う。 */
+    @Volatile
+    private var appContext: Context? = null
+
     /** 初期化済みの依存。未初期化で触ると [IllegalStateException]。 */
     val container: AppContainer
         get() = appContainer ?: error(
@@ -106,6 +116,7 @@ object ServiceLocator {
     fun initialize(context: Context) {
         if (appContainer != null) return
         val appContext = context.applicationContext
+        this.appContext = appContext
 
         // 接続先キャッシュは廃止した。旧バージョンが残したファイルを消す。
         deleteLegacyTargetCache(appContext)
@@ -137,6 +148,8 @@ object ServiceLocator {
             switchTarget = SwitchTargetUseCase(registry, bluetooth),
             protectionCache = protectionCache,
         )
+
+        audioActivityMonitor = AndroidAudioActivityMonitor(appContext)
     }
 
     /**
@@ -155,6 +168,9 @@ object ServiceLocator {
             scope = scope,
             // 保護設定はアダプタが同期的に参照するため、同じキャッシュを共有する。
             protectionCache = dependencies.protectionCache,
+            audioActivity = audioActivityMonitor,
+            localDeviceId = { appContext?.let(DefaultMultipointAdapterRegistry::localBluetoothAddress) },
+            localDeviceName = { appContext?.let(DefaultMultipointAdapterRegistry::localBluetoothName) },
         )
     }
 
@@ -185,3 +201,6 @@ object ServiceLocator {
             produceFile = { context.preferencesDataStoreFile(name) },
         )
 }
+
+
+

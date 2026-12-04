@@ -142,6 +142,22 @@ class SelectDisconnectCandidateUseCaseTest {
     }
 
     @Test
+    fun `一覧の MAC が逆順でも操作元を正しく除外する`() {
+        // 一覧はイヤホンが持つ並び（バイト逆順）で返る。OS の値は正順。
+        // 2026-12-04 の実機確認で、この2つを単純比較すると一致しないことが分かった。
+        val thisPcInList = target(id = "90:FB:C5:9D:28:F4", displayName = "DELLTOWER")
+        val otherPc = target(id = "00:B3:2C:83:80:D8", displayName = "DESKTOP-ILQVMVD")
+
+        val selection = useCase.select(
+            connected = listOf(thisPcInList, otherPc),
+            protection = ProtectionSettings(),
+            thisDeviceId = "F4:28:9D:C5:FB:90",
+        )
+
+        assertEquals(listOf(otherPc.id), selection.candidates.map { it.id })
+    }
+
+    @Test
     fun `接続中の端末が無ければ候補を返さない`() {
         val selection = useCase.select(
             connected = emptyList(),
