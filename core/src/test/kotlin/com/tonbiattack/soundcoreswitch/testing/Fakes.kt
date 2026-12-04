@@ -10,6 +10,8 @@ import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsModel
 import com.tonbiattack.soundcoreswitch.domain.model.MultipointTarget
+import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
+import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
 import com.tonbiattack.soundcoreswitch.domain.model.SupportLevel
 import com.tonbiattack.soundcoreswitch.domain.model.SwitchResult
@@ -82,8 +84,15 @@ class FakeMultipointAdapter(
         return targets
     }
 
-    override suspend fun switchTo(device: EarbudsDevice, target: MultipointTarget): SwitchResult {
+    var lastDisconnectCandidateId: String? = null
+
+    override suspend fun switchTo(
+        device: EarbudsDevice,
+        target: MultipointTarget,
+        disconnectCandidateId: String?,
+    ): SwitchResult {
         switchCalls++
+        lastDisconnectCandidateId = disconnectCandidateId
         if (throwOnSwitch) error("boom")
         return switchResult
     }
@@ -101,6 +110,8 @@ class InMemorySettings(
     private var address: String? = null,
     private var favorites: Set<String> = emptySet(),
     private var protection: ProtectionSettings = ProtectionSettings(),
+    private var priority: ConnectionPriority = ConnectionPriority(),
+    private var autoSwitch: AutoSwitchSettings = AutoSwitchSettings(),
 ) : SettingsRepository {
     override suspend fun lastSelectedAddress(): String? = address
 
@@ -118,6 +129,18 @@ class InMemorySettings(
 
     override suspend fun setProtectionSettings(settings: ProtectionSettings) {
         protection = settings
+    }
+
+    override suspend fun connectionPriority(): ConnectionPriority = priority
+
+    override suspend fun setConnectionPriority(priority: ConnectionPriority) {
+        this.priority = priority
+    }
+
+    override suspend fun autoSwitchSettings(): AutoSwitchSettings = autoSwitch
+
+    override suspend fun setAutoSwitchSettings(settings: AutoSwitchSettings) {
+        autoSwitch = settings
     }
 }
 
@@ -170,3 +193,5 @@ fun target(
     status = status,
     isThisDevice = isThisDevice,
 )
+
+

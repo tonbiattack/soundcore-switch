@@ -65,6 +65,9 @@ fun AppRoute(viewModel: AppViewModel) {
         onDismissSwitchResult = viewModel::dismissSwitchResult,
         onToggleFavorite = viewModel::toggleFavorite,
         onToggleProtection = viewModel::toggleProtection,
+        onMovePriority = viewModel::movePriority,
+        onSetAutoSwitchEnabled = viewModel::setAutoSwitchEnabled,
+        onSetAutoPaused = viewModel::setAutoPaused,
     )
 }
 

@@ -29,8 +29,16 @@ interface MultipointAdapter {
     /**
      * 指定した接続先へ切り替える。
      *
+     * 接続上限に達していて 1 台を切断する必要がある場合、[disconnectCandidateId] が
+     * 指定されていればその端末を優先して切断する（優先順位の下位を狙うため）。
+     * 指定が無い、または切断できない場合は、実装が安全と判断した候補を選ぶ。
+     *
      * 実装は要求送信後に状態を再取得し、対象が接続中になったことを確認できた場合のみ
      * [SwitchResult.Confirmed] を返すこと。確認できなければ [SwitchResult.Failed] を返す。
      */
-    suspend fun switchTo(device: EarbudsDevice, target: MultipointTarget): SwitchResult
+    suspend fun switchTo(
+        device: EarbudsDevice,
+        target: MultipointTarget,
+        disconnectCandidateId: String? = null,
+    ): SwitchResult
 }

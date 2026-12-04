@@ -7,6 +7,8 @@ import com.tonbiattack.soundcoreswitch.domain.adapter.MultipointAdapter
 import com.tonbiattack.soundcoreswitch.domain.adapter.MultipointAdapterRegistry
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
 import com.tonbiattack.soundcoreswitch.domain.model.FailureReason
+import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
+import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
 import com.tonbiattack.soundcoreswitch.domain.model.TargetListResult
 import com.tonbiattack.soundcoreswitch.domain.repository.ProtectionCache
@@ -139,6 +141,10 @@ class DesktopContainer {
         scope = scope,
         // 保護設定はアダプタが同期的に参照するため、同じキャッシュを共有する。
         protectionCache = protectionCache,
+        audioActivity = WindowsAudioActivityMonitor,
+        // 操作元の判定に使う。MAC が取れない環境では名前で照合する（Issue #48）。
+        localDeviceId = { WindowsBluetoothRadio.localAddress() },
+        localDeviceName = { WindowsBluetoothRadio.localName() },
     )
 
     /**
@@ -323,6 +329,71 @@ private class PropertiesSettingsRepository(
             }
         }
 
+    override suspend fun connectionPriority(): ConnectionPriority = withContext(Dispatchers.IO) {
+        try {
+            val properties = loadProperties(file)
+            ConnectionPriority(
+                properties?.getProperty(KEY_PRIORITY)
+                    ?.split(SEPARATOR)
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty(),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ConnectionPriority()
+        }
+    }
+
+    override suspend fun setConnectionPriority(priority: ConnectionPriority): Unit =
+        withContext(Dispatchers.IO) {
+            try {
+                val properties = loadProperties(file) ?: Properties()
+                properties.setProperty(
+                    KEY_PRIORITY,
+                    priority.orderedTargetIds.joinToString(SEPARATOR),
+                )
+                storeProperties(file, properties)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 保存失敗でアプリを止めない。
+            }
+        }
+
+    override suspend fun autoSwitchSettings(): AutoSwitchSettings = withContext(Dispatchers.IO) {
+        try {
+            val properties = loadProperties(file)
+            AutoSwitchSettings(
+                enabled = properties?.getProperty(KEY_AUTO_SWITCH_ENABLED)?.toBoolean() ?: false,
+                runWhenAudioStateUnknown =
+                properties?.getProperty(KEY_AUTO_SWITCH_UNKNOWN_AUDIO)?.toBoolean() ?: false,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AutoSwitchSettings()
+        }
+    }
+
+    override suspend fun setAutoSwitchSettings(settings: AutoSwitchSettings): Unit =
+        withContext(Dispatchers.IO) {
+            try {
+                val properties = loadProperties(file) ?: Properties()
+                properties.setProperty(KEY_AUTO_SWITCH_ENABLED, settings.enabled.toString())
+                properties.setProperty(
+                    KEY_AUTO_SWITCH_UNKNOWN_AUDIO,
+                    settings.runWhenAudioStateUnknown.toString(),
+                )
+                storeProperties(file, properties)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 保存失敗でアプリを止めない。
+            }
+        }
+
     private companion object {
         const val KEY_LAST_SELECTED_ADDRESS = "last_selected_address"
 
@@ -331,6 +402,12 @@ private class PropertiesSettingsRepository(
 
         /** 保護された接続先 ID（MAC）。 */
         const val KEY_PROTECTED_TARGETS = "protected_targets"
+
+        /** 優先順位（先頭が最優先）。MAC をカンマ区切りで保存する。 */
+        const val KEY_PRIORITY = "connection_priority"
+
+        const val KEY_AUTO_SWITCH_ENABLED = "auto_switch_enabled"
+        const val KEY_AUTO_SWITCH_UNKNOWN_AUDIO = "auto_switch_unknown_audio"
 
         /** 複数 ID の区切り。MAC に現れない文字を使う。 */
         const val SEPARATOR = ","
@@ -378,3 +455,4 @@ private fun storeProperties(file: File, properties: Properties) {
         temporary.delete()
     }
 }
+

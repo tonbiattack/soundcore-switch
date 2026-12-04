@@ -28,6 +28,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tonbiattack.soundcoreswitch.desktop.platform.DesktopContainer
 import com.tonbiattack.soundcoreswitch.domain.adapter.BluetoothAvailability
+import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
+import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
 import com.tonbiattack.soundcoreswitch.domain.model.MultipointTarget
@@ -59,7 +62,9 @@ import com.tonbiattack.soundcoreswitch.domain.model.TargetsUiState
 import com.tonbiattack.soundcoreswitch.presentation.AppUiState
 import com.tonbiattack.soundcoreswitch.presentation.AppViewModel
 import com.tonbiattack.soundcoreswitch.presentation.FailureMessage
+import com.tonbiattack.soundcoreswitch.presentation.AutoSwitchStatus
 import com.tonbiattack.soundcoreswitch.presentation.toMessage
+import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchSkipReason
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 
@@ -150,6 +155,9 @@ fun DesktopApp(
                     onRefresh = viewModel::refresh,
                     onToggleFavorite = viewModel::toggleFavorite,
                     onToggleProtection = viewModel::toggleProtection,
+                    onMovePriority = viewModel::movePriority,
+                    onSetAutoSwitchEnabled = viewModel::setAutoSwitchEnabled,
+                    onSetAutoPaused = viewModel::setAutoPaused,
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -371,6 +379,9 @@ private fun TargetsSection(
     onRefresh: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
+    onMovePriority: (String, Boolean) -> Unit,
+    onSetAutoSwitchEnabled: (Boolean) -> Unit,
+    onSetAutoPaused: (Boolean) -> Unit,
 ) {
     // イヤホンが未選択のまま「読み込み中」を出し続けると、いつまでも待たせているように見える。
     // 先に何をすればよいかを伝える。
@@ -387,7 +398,18 @@ private fun TargetsSection(
         return
     }
 
-    when (val targets = state.targets) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // 設定はアプリ内に保存するため、一覧が取得できないときも操作できるようにする。
+        AutoSwitchRow(
+            autoSwitch = state.autoSwitch,
+            status = state.autoSwitchStatus,
+            isPaused = state.isAutoPaused,
+            onSetEnabled = onSetAutoSwitchEnabled,
+            onSetPaused = onSetAutoPaused,
+        )
+        Spacer(Modifier.height(8.dp))
+
+        when (val targets = state.targets) {
         TargetsUiState.Loading -> {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -436,11 +458,14 @@ private fun TargetsSection(
                 selectedDevice = state.selectedDevice,
                 favoriteTargetIds = state.favoriteTargetIds,
                 protectedTargetIds = state.protectedTargetIds,
+                priority = state.priority,
                 onSwitch = onSwitch,
                 onRefresh = onRefresh,
                 onToggleFavorite = onToggleFavorite,
                 onToggleProtection = onToggleProtection,
+                onMovePriority = onMovePriority,
             )
+        }
         }
     }
 }
@@ -454,10 +479,12 @@ private fun TargetList(
     selectedDevice: EarbudsDevice?,
     favoriteTargetIds: Set<String>,
     protectedTargetIds: Set<String>,
+    priority: ConnectionPriority,
     onSwitch: (MultipointTarget) -> Unit,
     onRefresh: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
+    onMovePriority: (String, Boolean) -> Unit,
 ) {
     if (snapshot.targets.isEmpty()) {
         Text(
@@ -480,9 +507,11 @@ private fun TargetList(
                     switchState.targetId == target.id,
                 isFavorite = target.id in favoriteTargetIds,
                 isProtected = target.id in protectedTargetIds,
+                priorityRank = priority.rankOf(target.id).takeIf { it != Int.MAX_VALUE },
                 onSwitch = onSwitch,
                 onToggleFavorite = onToggleFavorite,
                 onToggleProtection = onToggleProtection,
+                onMovePriority = onMovePriority,
             )
         }
         Spacer(Modifier.height(4.dp))
@@ -494,6 +523,85 @@ private fun TargetList(
     }
 }
 
+/** 自動切り替えの設定と状態。 */
+@Composable
+private fun AutoSwitchRow(
+    autoSwitch: AutoSwitchSettings,
+    status: AutoSwitchStatus,
+    isPaused: Boolean,
+    onSetEnabled: (Boolean) -> Unit,
+    onSetPaused: (Boolean) -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "自動切り替え",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = status.describe(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (autoSwitch.enabled) {
+                    TextButton(onClick = { onSetPaused(!isPaused) }) {
+                        Text(if (isPaused) "再開" else "一時停止")
+                    }
+                }
+                Switch(
+                    checked = autoSwitch.enabled,
+                    onCheckedChange = onSetEnabled,
+                    modifier = Modifier.semantics { contentDescription = "自動切り替え" },
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "接続先の ↑↓ で優先順位を並べ替えます（上ほど優先）。" +
+                    "優先する端末が未接続で、接続に空きが無いときは、" +
+                    "優先順位の低い端末を切断して切り替えます。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** [AutoSwitchStatus] を表示文言にする。 */
+private fun AutoSwitchStatus.describe(): String = when (this) {
+    AutoSwitchStatus.Inactive -> "オフ"
+    AutoSwitchStatus.Idle -> "待機中"
+    AutoSwitchStatus.Paused -> "一時停止中"
+    is AutoSwitchStatus.Waiting -> reason.describe()
+    is AutoSwitchStatus.Switched -> "$targetName に切り替えました"
+    is AutoSwitchStatus.Failed -> "切り替えに失敗しました（${reason.toMessage().title}）"
+}
+
+/** [AutoSwitchSkipReason] を表示文言にする。 */
+private fun AutoSwitchSkipReason.describe(): String = when (this) {
+    AutoSwitchSkipReason.Disabled -> "オフ"
+    AutoSwitchSkipReason.Paused -> "一時停止中"
+    AutoSwitchSkipReason.ManualOverride -> "手動で切り替えたため、しばらく待機しています"
+    AutoSwitchSkipReason.AudioPlaying -> "音声を再生中のため待機しています"
+    AutoSwitchSkipReason.AudioInCall -> "通話中のため待機しています"
+    AutoSwitchSkipReason.AudioUnknown -> "音声の状態を確認できないため待機しています"
+    AutoSwitchSkipReason.CoolingDown -> "前回の失敗から待機しています"
+    AutoSwitchSkipReason.AttemptsExhausted -> "失敗が続くため待機しています"
+    AutoSwitchSkipReason.SelfUnknown -> "この端末を特定できないため待機しています"
+    AutoSwitchSkipReason.NoSlotAvailable -> "切り替えできる接続先がありません"
+    AutoSwitchSkipReason.NoConnectableTarget -> "切り替えできる接続先がありません（優先順位を設定してください）"
+}
+
 /** 接続先1件。 */
 @Composable
 private fun TargetRow(
@@ -502,9 +610,11 @@ private fun TargetRow(
     inFlight: Boolean,
     isFavorite: Boolean,
     isProtected: Boolean,
+    priorityRank: Int?,
     onSwitch: (MultipointTarget) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
+    onMovePriority: (String, Boolean) -> Unit,
 ) {
     val isConnected = target.status == ConnectionStatus.CONNECTED
     val clickable = enabled && !inFlight
@@ -556,6 +666,10 @@ private fun TargetRow(
                         Spacer(Modifier.width(6.dp))
                         Badge(text = "保護")
                     }
+                    if (priorityRank != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Badge(text = "優先${priorityRank + 1}")
+                    }
                 }
                 Text(
                     text = target.status.label(),
@@ -569,6 +683,20 @@ private fun TargetRow(
                     strokeWidth = 2.dp,
                 )
             } else {
+                // 優先順位の上下。行のクリック（切り替え）と競合しないよう
+                // 個別のボタンとして置く。
+                IconToggle(
+                    checked = false,
+                    contentDescription = "${target.displayName} の優先順位を上げる",
+                    label = "↑",
+                    onClick = { onMovePriority(target.id, true) },
+                )
+                IconToggle(
+                    checked = false,
+                    contentDescription = "${target.displayName} の優先順位を下げる",
+                    label = "↓",
+                    onClick = { onMovePriority(target.id, false) },
+                )
                 // お気に入りと保護の切り替え。行のクリック（切り替え）と競合しないよう
                 // 個別のボタンとして置く。
                 IconToggle(
@@ -799,3 +927,10 @@ private fun SupportLevel.shortLabel(): String? = when (this) {
     SupportLevel.UNSUPPORTED -> "未対応"
     SupportLevel.UNKNOWN -> "未検証"
 }
+
+
+
+
+
+
+

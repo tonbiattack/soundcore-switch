@@ -27,6 +27,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tonbiattack.soundcoreswitch.domain.adapter.BluetoothAvailability
+import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
 import com.tonbiattack.soundcoreswitch.domain.model.MultipointTarget
@@ -52,6 +54,9 @@ import com.tonbiattack.soundcoreswitch.domain.model.SupportLevel
 import com.tonbiattack.soundcoreswitch.domain.model.SwitchUiState
 import com.tonbiattack.soundcoreswitch.domain.model.TargetSnapshot
 import com.tonbiattack.soundcoreswitch.domain.model.TargetsUiState
+import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchSkipReason
+import com.tonbiattack.soundcoreswitch.presentation.AutoSwitchStatus
+import com.tonbiattack.soundcoreswitch.presentation.toMessage
 import com.tonbiattack.soundcoreswitch.presentation.AppUiState
 import com.tonbiattack.soundcoreswitch.presentation.FailureMessage
 import com.tonbiattack.soundcoreswitch.presentation.toMessage
@@ -72,6 +77,9 @@ import kotlinx.coroutines.delay
  * @param onDismissSwitchResult 切り替え結果の表示を閉じる。
  * @param onToggleFavorite 接続先のお気に入りを切り替える。
  * @param onToggleProtection 接続先の保護（自動切断の禁止）を切り替える。
+ * @param onMovePriority 接続先の優先順位を上下に動かす。
+ * @param onSetAutoSwitchEnabled 自動切り替えの有効・無効を切り替える。
+ * @param onSetAutoPaused 自動切り替えを一時停止・再開する。
  */
 @Composable
 fun AppScreen(
@@ -83,6 +91,9 @@ fun AppScreen(
     onDismissSwitchResult: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
+    onMovePriority: (String, Boolean) -> Unit,
+    onSetAutoSwitchEnabled: (Boolean) -> Unit,
+    onSetAutoPaused: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Scaffold(modifier = modifier) { innerPadding ->
@@ -117,6 +128,12 @@ fun AppScreen(
                 onRefresh = onRefresh,
             )
 
+            AutoSwitchPanel(
+                state = state,
+                onSetEnabled = onSetAutoSwitchEnabled,
+                onSetPaused = onSetAutoPaused,
+            )
+
             // 切り替え結果は一覧より上に出す。一覧の下に置くと、LazyColumn が
             // 高さを占有して画面外に押し出され、結果が見えなくなる。
             SwitchResultBar(
@@ -141,9 +158,89 @@ fun AppScreen(
                 onRefresh = onRefresh,
                 onToggleFavorite = onToggleFavorite,
                 onToggleProtection = onToggleProtection,
+                onMovePriority = onMovePriority,
             )
         }
     }
+}
+
+/**
+ * 自動切り替えの設定と状態。
+ *
+ * 「切り替えない理由」を必ず文字で出す。理由が分からないと、
+ * 設定が壊れた、あるいは動いていないと誤解される。
+ */
+@Composable
+private fun AutoSwitchPanel(
+    state: AppUiState,
+    onSetEnabled: (Boolean) -> Unit,
+    onSetPaused: (Boolean) -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "自動切り替え",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = state.autoSwitchStatus.describe(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = state.autoSwitch.enabled,
+                    onCheckedChange = onSetEnabled,
+                )
+                if (state.autoSwitch.enabled) {
+                    TextButton(onClick = { onSetPaused(!state.isAutoPaused) }) {
+                        Text(if (state.isAutoPaused) "再開" else "一時停止")
+                    }
+                }
+            }
+            Text(
+                text = "接続先の ↑↓ で優先順位を並べ替えます（上ほど優先）。" +
+                    "優先する端末が未接続で、接続に空きが無いときは、" +
+                    "優先順位の低い端末を切断して切り替えます。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** 自動切り替えの状態を利用者向けの文にする。 */
+private fun AutoSwitchStatus.describe(): String = when (this) {
+    AutoSwitchStatus.Inactive -> "オフ"
+    AutoSwitchStatus.Idle -> "待機中（切り替えの必要はありません）"
+    AutoSwitchStatus.Paused -> "一時停止中"
+    is AutoSwitchStatus.Switched -> "$targetName に切り替えました"
+    is AutoSwitchStatus.Failed -> "切り替えに失敗しました（${reason.toMessage().title}）"
+    is AutoSwitchStatus.Waiting -> reason.describe()
+}
+
+/** 待機理由を利用者向けの文にする。 */
+private fun AutoSwitchSkipReason.describe(): String = when (this) {
+    AutoSwitchSkipReason.Disabled -> "オフ"
+    AutoSwitchSkipReason.Paused -> "一時停止中"
+    AutoSwitchSkipReason.ManualOverride -> "手動で切り替えたため、しばらく待機しています"
+    AutoSwitchSkipReason.AudioPlaying -> "再生中は切り替えません"
+    AutoSwitchSkipReason.AudioInCall -> "通話中は切り替えません"
+    AutoSwitchSkipReason.AudioUnknown -> "音声の状態を確認できないため待機しています"
+    AutoSwitchSkipReason.CoolingDown -> "前回の失敗から間を空けています"
+    AutoSwitchSkipReason.AttemptsExhausted -> "失敗が続いたため停止しています"
+    AutoSwitchSkipReason.SelfUnknown -> "この端末を特定できないため切り替えません"
+    AutoSwitchSkipReason.NoSlotAvailable -> "切断してよい接続先がありません"
+    AutoSwitchSkipReason.NoConnectableTarget -> "切り替え先が見つかりません"
 }
 
 /** Bluetooth が使えないときだけ出す案内。 */
@@ -369,6 +466,7 @@ private fun TargetsSection(
     onRefresh: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
+    onMovePriority: (String, Boolean) -> Unit,
 ) {
     // イヤホンが未選択のまま「読み込み中」を出し続けると、いつまでも待たせているように見える。
     // 先に何をすればよいかを伝える。
@@ -434,10 +532,12 @@ private fun TargetsSection(
                 selectedDevice = state.selectedDevice,
                 favoriteTargetIds = state.favoriteTargetIds,
                 protectedTargetIds = state.protectedTargetIds,
+                priority = state.priority,
                 onSwitch = onSwitch,
                 onRefresh = onRefresh,
                 onToggleFavorite = onToggleFavorite,
                 onToggleProtection = onToggleProtection,
+                onMovePriority = onMovePriority,
             )
         }
     }
@@ -452,10 +552,12 @@ private fun TargetList(
     selectedDevice: EarbudsDevice?,
     favoriteTargetIds: Set<String>,
     protectedTargetIds: Set<String>,
+    priority: ConnectionPriority,
     onSwitch: (MultipointTarget) -> Unit,
     onRefresh: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
+    onMovePriority: (String, Boolean) -> Unit,
 ) {
     if (snapshot.targets.isEmpty()) {
         Text(
@@ -478,9 +580,11 @@ private fun TargetList(
                     switchState.targetId == target.id,
                 isFavorite = target.id in favoriteTargetIds,
                 isProtected = target.id in protectedTargetIds,
+                priorityRank = priority.rankOf(target.id).takeIf { it != Int.MAX_VALUE },
                 onSwitch = onSwitch,
                 onToggleFavorite = onToggleFavorite,
                 onToggleProtection = onToggleProtection,
+                onMovePriority = onMovePriority,
             )
         }
         item {
@@ -502,9 +606,11 @@ private fun TargetRow(
     inFlight: Boolean,
     isFavorite: Boolean,
     isProtected: Boolean,
+    priorityRank: Int?,
     onSwitch: (MultipointTarget) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
+    onMovePriority: (String, Boolean) -> Unit,
 ) {
     val isConnected = target.status == ConnectionStatus.CONNECTED
     Card(
@@ -550,6 +656,10 @@ private fun TargetRow(
                         Spacer(Modifier.width(6.dp))
                         Badge(text = "保護")
                     }
+                    if (priorityRank != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Badge(text = "優先${priorityRank + 1}")
+                    }
                 }
                 Text(
                     text = target.status.label(),
@@ -563,6 +673,20 @@ private fun TargetRow(
                     strokeWidth = 2.dp,
                 )
             } else {
+                // 優先順位の上下。行のタップ（切り替え）と競合しないよう
+                // 個別のボタンとして置く。
+                IconToggle(
+                    checked = false,
+                    contentDescription = "${target.displayName} の優先順位を上げる",
+                    label = "↑",
+                    onClick = { onMovePriority(target.id, true) },
+                )
+                IconToggle(
+                    checked = false,
+                    contentDescription = "${target.displayName} の優先順位を下げる",
+                    label = "↓",
+                    onClick = { onMovePriority(target.id, false) },
+                )
                 // お気に入りと保護の切り替え。行のタップ（切り替え）と競合しないよう
                 // 個別のボタンとして置く。
                 IconToggle(
@@ -793,3 +917,6 @@ private fun SupportLevel.shortLabel(): String? = when (this) {
     SupportLevel.UNSUPPORTED -> "未対応"
     SupportLevel.UNKNOWN -> "未検証"
 }
+
+
+

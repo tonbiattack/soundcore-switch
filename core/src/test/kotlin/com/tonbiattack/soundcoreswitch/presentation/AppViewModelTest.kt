@@ -2,6 +2,10 @@ package com.tonbiattack.soundcoreswitch.presentation
 
 import com.tonbiattack.soundcoreswitch.domain.adapter.BluetoothAvailability
 import com.tonbiattack.soundcoreswitch.domain.adapter.ScanResult
+import com.tonbiattack.soundcoreswitch.domain.model.AudioActivity
+import com.tonbiattack.soundcoreswitch.domain.model.AudioActivityMonitor
+import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
+import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.FailureReason
 import com.tonbiattack.soundcoreswitch.domain.model.SupportLevel
@@ -60,6 +64,9 @@ class AppViewModelTest {
         bluetooth: BluetoothAvailability = BluetoothAvailability.Ready,
         settings: InMemorySettings = InMemorySettings(),
         now: () -> Long = { 1_000L },
+        localDeviceId: () -> String? = { null },
+        localDeviceName: () -> String? = { null },
+        audioActivity: AudioActivityMonitor = AudioActivityMonitor { AudioActivity.Unknown },
     ): Harness {
         val scanner = FakeScanner(ScanResult.Found(devices))
         val checker = FakeBluetoothChecker(bluetooth)
@@ -74,6 +81,9 @@ class AppViewModelTest {
             bluetooth = checker,
             scope = scope,
             now = now,
+            localDeviceId = localDeviceId,
+            localDeviceName = localDeviceName,
+            audioActivity = audioActivity,
         )
         return Harness(viewModel, scanner, repository, adapter, checker, settings)
     }
@@ -561,4 +571,115 @@ class AppViewModelTest {
 
         assertEquals(device.address, h.settings.lastSelectedAddress())
     }
+
+    @Test
+    fun `自動切り替えが無効なら切り替えない`() = runTest {
+        val other = target(id = "AA:BB:CC:DD:EE:01", displayName = "Other")
+        val repository = FakeTargetRepository(
+            fetchResult = TargetListResult.Available(
+                listOf(target(status = ConnectionStatus.CONNECTED), other),
+            ),
+        )
+        val h = harness(
+            this,
+            repository = repository,
+            settings = InMemorySettings(
+                priority = ConnectionPriority(listOf(other.id)),
+            ),
+        )
+
+        h.viewModel.start()
+        advanceUntilIdle()
+
+        assertEquals(0, h.adapter.switchCalls)
+        assertEquals(AutoSwitchStatus.Inactive, h.viewModel.state.value.autoSwitchStatus)
+    }
+
+    @Test
+    fun `自動切り替えが有効で空きがあれば優先する端末へ切り替える`() = runTest {
+        val other = target(id = "AA:BB:CC:DD:EE:01", displayName = "Other")
+        val connected = target(id = "AA:BB:CC:DD:EE:02", displayName = "Connected", status = ConnectionStatus.CONNECTED)
+        val repository = FakeTargetRepository(
+            fetchResult = TargetListResult.Available(listOf(connected, other)),
+        )
+        val h = harness(
+            this,
+            repository = repository,
+            settings = InMemorySettings(
+                priority = ConnectionPriority(listOf(other.id)),
+                autoSwitch = AutoSwitchSettings(enabled = true),
+            ),
+            localDeviceId = { connected.id },
+            audioActivity = AudioActivityMonitor { AudioActivity.Idle },
+        )
+
+        h.viewModel.start()
+        advanceUntilIdle()
+
+        assertEquals(1, h.adapter.switchCalls)
+    }
+
+    @Test
+    fun `手動で切り替えた直後は自動切り替えを保留する`() = runTest {
+        val other = target(id = "AA:BB:CC:DD:EE:01", displayName = "Other")
+        val connected = target(id = "AA:BB:CC:DD:EE:02", displayName = "Connected", status = ConnectionStatus.CONNECTED)
+        val repository = FakeTargetRepository(
+            fetchResult = TargetListResult.Available(listOf(connected, other)),
+        )
+        val h = harness(
+            this,
+            repository = repository,
+            settings = InMemorySettings(
+                priority = ConnectionPriority(listOf(other.id)),
+                autoSwitch = AutoSwitchSettings(enabled = true),
+            ),
+        )
+        h.viewModel.start()
+        advanceUntilIdle()
+        val callsAfterStart = h.adapter.switchCalls
+
+        h.viewModel.switchTo(connected)
+        advanceUntilIdle()
+
+        assertEquals(callsAfterStart + 1, h.adapter.switchCalls)
+        assertEquals(1, h.viewModel.state.value.priority.orderedTargetIds.size)
+    }
+    @Test
+    fun `自動切り替えでは優先順位の低い端末を切断候補として渡す`() = runTest {
+        val preferred = target(id = "AA:BB:CC:DD:EE:01", displayName = "Preferred")
+        val other = target(id = "AA:BB:CC:DD:EE:02", displayName = "Other")
+        val self = target(
+            id = "AA:BB:CC:DD:EE:03",
+            displayName = "ThisPC",
+            status = ConnectionStatus.CONNECTED,
+        )
+        val lowPriority = target(
+            id = "AA:BB:CC:DD:EE:04",
+            displayName = "LowPriority",
+            status = ConnectionStatus.CONNECTED,
+        )
+        val repository = FakeTargetRepository(
+            fetchResult = TargetListResult.Available(listOf(self, lowPriority, preferred, other)),
+        )
+        val h = harness(
+            this,
+            repository = repository,
+            settings = InMemorySettings(
+                priority = ConnectionPriority(listOf(preferred.id)),
+                autoSwitch = AutoSwitchSettings(enabled = true),
+            ),
+            localDeviceId = { self.id },
+            audioActivity = AudioActivityMonitor { AudioActivity.Idle },
+        )
+
+        h.viewModel.start()
+        advanceUntilIdle()
+
+        assertEquals(1, h.adapter.switchCalls)
+        assertEquals(lowPriority.id, h.adapter.lastDisconnectCandidateId)
+    }
 }
+
+
+
+

@@ -1,6 +1,8 @@
 package com.tonbiattack.soundcoreswitch.presentation
 
 import com.tonbiattack.soundcoreswitch.domain.adapter.BluetoothAvailability
+import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
+import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
 import com.tonbiattack.soundcoreswitch.domain.model.SwitchUiState
@@ -20,6 +22,10 @@ import com.tonbiattack.soundcoreswitch.domain.model.TargetsUiState
  * @property isRefreshing バックグラウンド更新中かどうか。UI は控えめに示す。
  * @property favoriteTargetIds お気に入りの接続先 ID（MAC）。一覧の先頭に表示する。
  * @property protectedTargetIds 保護された接続先 ID（MAC）。自動切断の対象にしない。
+ * @property priority 接続先の優先順位。先頭ほど優先する。
+ * @property autoSwitch 自動切り替えの設定。
+ * @property autoSwitchStatus 自動切り替えの表示状態（待機理由を含む）。
+ * @property isAutoPaused 一時停止中か。
  */
 data class AppUiState(
     val bluetooth: BluetoothAvailability = BluetoothAvailability.Ready,
@@ -30,6 +36,10 @@ data class AppUiState(
     val isRefreshing: Boolean = false,
     val favoriteTargetIds: Set<String> = emptySet(),
     val protectedTargetIds: Set<String> = emptySet(),
+    val priority: ConnectionPriority = ConnectionPriority(),
+    val autoSwitch: AutoSwitchSettings = AutoSwitchSettings(),
+    val autoSwitchStatus: AutoSwitchStatus = AutoSwitchStatus.Inactive,
+    val isAutoPaused: Boolean = false,
 ) {
     /**
      * 切り替え操作を受け付けてよいか。
@@ -60,4 +70,8 @@ data class AppUiState(
 
     /** 保護対象か。 */
     fun isProtected(targetId: String): Boolean = targetId in protectedTargetIds
+
+    /** いまの優先順位の位置（0 が最優先）。未設定は null。 */
+    fun priorityRankOf(targetId: String): Int? = priority.rankOf(targetId).takeIf { it != Int.MAX_VALUE }
 }
+

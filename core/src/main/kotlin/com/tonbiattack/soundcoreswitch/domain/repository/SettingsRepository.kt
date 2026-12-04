@@ -1,5 +1,7 @@
 package com.tonbiattack.soundcoreswitch.domain.repository
 
+import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
+import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
 
 /**
@@ -35,4 +37,21 @@ interface SettingsRepository {
 
     /** 保護設定を保存する。 */
     suspend fun setProtectionSettings(settings: ProtectionSettings)
+
+    /**
+     * 接続先の優先順位。
+     *
+     * イヤホン本体に優先順位を保存する手段が無いため、端末内に保持する
+     * （`docs/RESEARCH.md` §9.1）。
+     */
+    suspend fun connectionPriority(): ConnectionPriority
+
+    /** 優先順位を保存する。 */
+    suspend fun setConnectionPriority(priority: ConnectionPriority)
+
+    /** 自動切り替えの設定。 */
+    suspend fun autoSwitchSettings(): AutoSwitchSettings
+
+    /** 自動切り替えの設定を保存する。 */
+    suspend fun setAutoSwitchSettings(settings: AutoSwitchSettings)
 }

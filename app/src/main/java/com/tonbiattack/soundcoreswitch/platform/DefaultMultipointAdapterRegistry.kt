@@ -58,7 +58,7 @@ class DefaultMultipointAdapterRegistry(
 
     override fun adapterFor(modelId: String): MultipointAdapter? = adapters[modelId]
 
-    private companion object {
+    internal companion object {
         /**
          * 実機検証が完了した機種のアダプタを組み立てる。
          *
@@ -141,3 +141,4 @@ class DefaultMultipointAdapterRegistry(
         }.getOrNull()
     }
 }
+
