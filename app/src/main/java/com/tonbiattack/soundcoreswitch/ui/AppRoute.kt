@@ -7,6 +7,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -22,10 +25,22 @@ import com.tonbiattack.soundcoreswitch.presentation.AppViewModel
  * - それ未満: インストール時の権限で足りるため、実行時要求は不要
  *
  * @param viewModel 画面の状態を持つ ViewModel。
+ * @param initialTargetId ウィジェットから指定された接続先 ID。
+ *   端末の検出が済んでから、この ID へ切り替える。
  */
 @Composable
-fun AppRoute(viewModel: AppViewModel) {
+fun AppRoute(viewModel: AppViewModel, initialTargetId: String? = null) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+
+    // ウィジェットから渡された接続先。検出が済むまで待ってから1回だけ実行する。
+    var pendingTargetId by remember(initialTargetId) { mutableStateOf(initialTargetId) }
+    LaunchedEffect(pendingTargetId, state.devices) {
+        val id = pendingTargetId ?: return@LaunchedEffect
+        if (state.devices.isNotEmpty()) {
+            pendingTargetId = null
+            viewModel.switchToTargetById(id)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),

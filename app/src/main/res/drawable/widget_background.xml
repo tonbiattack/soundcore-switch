@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    ウィジェットの背景。RemoteViews では Compose を使えないため、
+    単純な図形で角丸と背景色だけを指定する。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#E61E1E1E" />
+    <corners android:radius="16dp" />
+</shape>
