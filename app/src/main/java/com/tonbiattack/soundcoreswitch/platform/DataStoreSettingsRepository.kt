@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
+import com.tonbiattack.soundcoreswitch.domain.model.SwitchPreset
+import com.tonbiattack.soundcoreswitch.domain.model.SwitchPresetCodec
 import com.tonbiattack.soundcoreswitch.domain.repository.SettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -146,6 +148,29 @@ class DataStoreSettingsRepository(
         }
     }
 
+    override suspend fun switchPresets(): List<SwitchPreset> {
+        return try {
+            val text = dataStore.data.first()[KEY_SWITCH_PRESETS]
+            SwitchPresetCodec.decode(text)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    override suspend fun setSwitchPresets(presets: List<SwitchPreset>) {
+        try {
+            dataStore.edit { prefs ->
+                prefs[KEY_SWITCH_PRESETS] = SwitchPresetCodec.encode(presets)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 保存失敗でアプリを止めない。
+        }
+    }
+
     private companion object {
         val KEY_LAST_SELECTED_ADDRESS = stringPreferencesKey("last_selected_address")
 
@@ -158,6 +183,8 @@ class DataStoreSettingsRepository(
         /** 優先順位（先頭が最優先）。MAC をこの区切りで連結して保存する。 */
         val KEY_PRIORITY = stringPreferencesKey("connection_priority")
 
+        val KEY_SWITCH_PRESETS = stringPreferencesKey("switch_presets")
+
         val KEY_AUTO_SWITCH_ENABLED = booleanPreferencesKey("auto_switch_enabled")
         val KEY_AUTO_SWITCH_UNKNOWN_AUDIO = booleanPreferencesKey("auto_switch_unknown_audio")
 
@@ -169,4 +196,6 @@ class DataStoreSettingsRepository(
         const val SEPARATOR = "|"
     }
 }
+
+
 

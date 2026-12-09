@@ -5,6 +5,7 @@ import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
+import com.tonbiattack.soundcoreswitch.domain.model.SwitchPreset
 import com.tonbiattack.soundcoreswitch.domain.model.SwitchUiState
 import com.tonbiattack.soundcoreswitch.domain.model.TargetsUiState
 
@@ -26,6 +27,8 @@ import com.tonbiattack.soundcoreswitch.domain.model.TargetsUiState
  * @property autoSwitch 自動切り替えの設定。
  * @property autoSwitchStatus 自動切り替えの表示状態（待機理由を含む）。
  * @property isAutoPaused 一時停止中か。
+ * @property presets ホットキーに割り当てた切り替えプリセット。
+ * @property presetIssues プリセットのキーごとの登録エラー（キー競合など）。
  */
 data class AppUiState(
     val bluetooth: BluetoothAvailability = BluetoothAvailability.Ready,
@@ -40,6 +43,8 @@ data class AppUiState(
     val autoSwitch: AutoSwitchSettings = AutoSwitchSettings(),
     val autoSwitchStatus: AutoSwitchStatus = AutoSwitchStatus.Inactive,
     val isAutoPaused: Boolean = false,
+    val presets: List<SwitchPreset> = emptyList(),
+    val presetIssues: Map<String, String> = emptyMap(),
 ) {
     /**
      * 切り替え操作を受け付けてよいか。
@@ -74,4 +79,6 @@ data class AppUiState(
     /** いまの優先順位の位置（0 が最優先）。未設定は null。 */
     fun priorityRankOf(targetId: String): Int? = priority.rankOf(targetId).takeIf { it != Int.MAX_VALUE }
 }
+
+
 

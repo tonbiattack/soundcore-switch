@@ -3,6 +3,7 @@ package com.tonbiattack.soundcoreswitch.domain.repository
 import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
+import com.tonbiattack.soundcoreswitch.domain.model.SwitchPreset
 
 /**
  * ユーザー設定の永続化。
@@ -54,4 +55,15 @@ interface SettingsRepository {
 
     /** 自動切り替えの設定を保存する。 */
     suspend fun setAutoSwitchSettings(settings: AutoSwitchSettings)
+
+    /**
+     * ホットキーに割り当てた切り替えプリセット。
+     *
+     * イヤホンと接続先は ID で保持する（表示名は変わり得るため）。
+     */
+    suspend fun switchPresets(): List<SwitchPreset>
+
+    /** プリセットを保存する。並び順も保存する。 */
+    suspend fun setSwitchPresets(presets: List<SwitchPreset>)
 }
+
