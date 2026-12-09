@@ -361,7 +361,7 @@ class AppViewModel(
             _state.update { state ->
                 when (result) {
                     is SwitchResult.Confirmed -> state.copy(
-                        switch = SwitchUiState.Succeeded(result.target.displayName),
+                        switch = SwitchUiState.Succeeded(result.target.displayName, result.elapsedMillis),
                     )
                     is SwitchResult.Failed -> state.copy(
                         switch = SwitchUiState.Failed(target.displayName, result.reason),
@@ -730,6 +730,7 @@ private fun BluetoothAvailability.toFailureReason(): FailureReason = when (this)
     // 呼び出し側で Ready は除外している。網羅性のための既定値。
     BluetoothAvailability.Ready -> FailureReason.Unknown
 }
+
 
 
 

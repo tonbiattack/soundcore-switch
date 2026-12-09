@@ -43,6 +43,9 @@ soundcore-switch-cli switch --target 2 --dry-run
 soundcore-switch-cli status
 ```
 
+`switch` は成功時に所要時間も出します（例: `切り替えました: Pixel 10a（1234ms）`）。
+待ち時間の内訳は `%APPDATA%\SoundcoreSwitch\adapter.log` の `切り替え所要 …` に出ます。
+
 ### 接続先の指定
 
 | 指定 | 一致のしかた |
@@ -119,3 +122,7 @@ soundcore-switch-cli status
   範囲まで。画面起動中の CLI 実行による 75 の実測は未実施
 - 標準出力の文字コードは、パイプ・リダイレクト時は UTF-8、対話コンソールでは
   Windows のコードページに従う。`chcp 65001` を併用すると安全
+- **接続の使い回しによる短縮幅は未測定（2026-12-09）。** 1回の切り替えで RFCOMM を
+  1本のまま使う実装（Windows のみ）はユニットテストで確認したが、検証時にイヤホンが
+  切断状態で実機の接続自体が成立しなかった。イヤホンを接続した状態で `list` を実行し、
+  `adapter.log` に `接続を使い回す` が出ることと `一覧取得 所要=` の値で確認する

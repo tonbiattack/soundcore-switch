@@ -837,7 +837,8 @@ private fun SwitchResultBar(
         is SwitchUiState.Failed -> switch.reason.toMessage()
         else -> null
     }
-    val successName = (switch as? SwitchUiState.Succeeded)?.targetName
+    val success = switch as? SwitchUiState.Succeeded
+    val successName = success?.targetName
 
     if (message == null && successName == null) return
 
@@ -854,7 +855,20 @@ private fun SwitchResultBar(
     ) {
         Column(Modifier.padding(12.dp)) {
             Text(
-                text = if (message != null) message.title else "$successName に切り替えました",
+                text = if (message != null) {
+                    message.title
+                } else {
+                    buildString {
+                        append(successName)
+                        append(" に切り替えました")
+                        val millis = success?.elapsedMillis ?: 0L
+                        if (millis > 0) {
+                            append("（")
+                            append("%.1f".format(java.util.Locale.ROOT, millis / 1000.0))
+                            append("秒・維持確認済み）")
+                        }
+                    }
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -927,6 +941,8 @@ private fun SupportLevel.shortLabel(): String? = when (this) {
     SupportLevel.UNSUPPORTED -> "未対応"
     SupportLevel.UNKNOWN -> "未検証"
 }
+
+
 
 
 
