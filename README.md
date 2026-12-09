@@ -260,6 +260,7 @@ desktop/                       # Windows
 | `scripts/probe-soundcore.ps1` | プロトコルを直接叩いて接続先一覧と実状態を並べて確認する |
 | `scripts/generate-icon.ps1` | アプリアイコン（Android の PNG / Windows の ICO）を生成する |
 | `scripts/device-lease.ps1` | Device Warden のリースを取得し、heartbeat を自動で送る |
+| `scripts/benchmark-switch.ps1` | 切り替えの成功率・所要時間・内訳を繰り返し測る（Issue #56） |
 
 ## ライセンス
 
