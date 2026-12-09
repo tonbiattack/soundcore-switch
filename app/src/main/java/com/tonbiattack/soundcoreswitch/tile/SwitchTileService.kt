@@ -7,6 +7,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.annotation.RequiresApi
 import com.tonbiattack.soundcoreswitch.MainActivity
+import com.tonbiattack.soundcoreswitch.widget.WidgetSnapshotStore
 
 /**
  * クイック設定タイルから接続先の切り替え画面を開く。
@@ -18,6 +19,9 @@ import com.tonbiattack.soundcoreswitch.MainActivity
  *
  * タイルの状態表示は「アプリが利用可能か」だけに留める。接続先の状態は
  * 通信しないと分からないため、タイルには出さない（古い情報を最新と誤認させない）。
+ *
+ * ただしアプリが最後に取得できた内容は保存されており、サブタイトルには
+ * 「◯分前」を必ず併記して表示する（Issue #54）。現在の状態と誤認させない。
  */
 @RequiresApi(Build.VERSION_CODES.N)
 class SwitchTileService : TileService() {
@@ -64,11 +68,21 @@ class SwitchTileService : TileService() {
         val tile = qsTile ?: return
         tile.state = Tile.STATE_INACTIVE
         tile.label = "Soundcore"
-        // 接続先の状態は通信しないと分からないため、タイルには出さない。
-        // サブタイトルで「タップで開く」ことだけ伝える。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = "接続先を切り替える"
+            tile.subtitle = subtitle()
         }
         tile.updateTile()
+    }
+
+    /**
+     * サブタイトル。保存済みの最終状態に「◯分前」を併記する。
+     * 通信はしないので、あくまで「最後に見た状態」であることを明示する。
+     */
+    private fun subtitle(): String {
+        val snapshot = WidgetSnapshotStore.load(this)
+            ?: return "接続先を切り替える（状態未取得）"
+        val connected = snapshot.targets.count { it.connected }
+        val age = snapshot.ageLabel(System.currentTimeMillis())
+        return "$age: ${connected}台接続中"
     }
 }

@@ -26,6 +26,7 @@ Soundcore イヤホンのマルチポイント接続先を、純正アプリを�
 | お気に入り端末の優先表示 | ✅ | ✅ | 内部 ID で保存 |
 | 保護した端末の自動切断を禁止 | ✅ | ✅ | 誤切断の防止 |
 | クイック設定タイル / システムトレイ | ✅ | ✅ | 画面を開かずに操作 |
+| Android ホーム画面ウィジェット | ✅ | — | 最後に取得した接続先を表示し、行タップで切り替え（[Issue #54](https://github.com/tonbiattack/soundcore-switch/issues/54)） |
 | 前回選択した機種の復元 | ✅ | ✅ | 端末内にのみ保存 |
 | 実機から毎回取得（キャッシュなし） | ✅ | ✅ | 接続先一覧・状態は保存しない（[Issue #45](https://github.com/tonbiattack/soundcore-switch/issues/45)） |
 | 接続先の優先順位 | ✅ | ✅ | ↑↓ で並べ替え、アプリ内に保存（[Issue #50](https://github.com/tonbiattack/soundcore-switch/issues/50)） |
@@ -248,6 +249,7 @@ desktop/                       # Windows
 | [docs/MEASUREMENT.md](docs/MEASUREMENT.md) | 操作数・待ち時間・異常系テスト |
 | [docs/PROTECTION_AND_FAVORITES.md](docs/PROTECTION_AND_FAVORITES.md) | 接続先の保護とお気に入り |
 | [docs/QUICK_ACCESS.md](docs/QUICK_ACCESS.md) | クイック設定タイルとシステムトレイ |
+| [docs/WIDGET_AND_TILE.md](docs/WIDGET_AND_TILE.md) | Android のホーム画面ウィジェットとタイル |
 | [docs/CLI.md](docs/CLI.md) | Windows の CLI（接続先指定・JSON・終了コード・排他） |
 
 開発方針・ブランチ運用・守るべき原則は [AGENTS.md](AGENTS.md) にまとめています。

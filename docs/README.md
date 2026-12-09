@@ -38,6 +38,7 @@ Soundcore Switch の設計・調査・検証の記録。
 | [RELEASE.md](./RELEASE.md) | 署名・バージョン・配布手順 | リリースするとき |
 | [LEGAL_REVIEW.md](./LEGAL_REVIEW.md) | 規約・商標・ライセンスの確認状況 | 公開を判断するとき |
 | [QUICK_ACCESS.md](./QUICK_ACCESS.md) | クイック設定タイルとシステムトレイ | 常駐機能を変えるとき |
+| [WIDGET_AND_TILE.md](./WIDGET_AND_TILE.md) | Android のホーム画面ウィジェットとタイル（最終状態の表示・行タップ） | ウィジェット／タイルを変えるとき |
 | [CLI.md](./CLI.md) | Windows の CLI（接続先指定・JSON・終了コード・排他） | CLI を変えるとき |
 | [DEVICE_WARDEN.md](./DEVICE_WARDEN.md) | 実機のリース運用（heartbeat の落とし穴） | 実機運用を変えるとき |
 
@@ -65,5 +66,6 @@ Soundcore Switch の設計・調査・検証の記録。
 | 他メーカー端末でのプロファイル API の挙動 | [VERIFICATION_ANDROID.md](./VERIFICATION_ANDROID.md) §6 |
 | 3台以上の同時接続に対応する機種での挙動 | [SUPPORT_MATRIX.md](./SUPPORT_MATRIX.md) |
 | 実機での起動時間・タップ数の計測 | [MEASUREMENT.md](./MEASUREMENT.md) §7.4 |
+| Android ウィジェット／タイルの実機動作（追加・行タップ・サブタイトル） | [WIDGET_AND_TILE.md](./WIDGET_AND_TILE.md) 未確認点 |
 
 

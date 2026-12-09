@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Soundcore Switch</string>
     <string name="tile_label">Soundcore</string>
+    <string name="widget_description">接続先を表示し、タップで切り替えます</string>
 </resources>

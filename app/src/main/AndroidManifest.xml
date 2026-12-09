@@ -60,6 +60,21 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!--
+            ホーム画面ウィジェット（Issue #54）。表示とタップの起点だけを担当し、
+            通信はアプリ側で行う。常駐しない。
+        -->
+        <receiver
+            android:name=".widget.SwitchWidgetProvider"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/switch_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

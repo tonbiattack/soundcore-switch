@@ -28,6 +28,11 @@
 「最新の情報」と誤認させる恐れがある。そのためタイルは
 「タップで開く」ことだけを伝え、状態は表示しない。
 
+ただしアプリが最後に取得できた内容は保存されており（Issue #54）、
+Android 10 以降はサブタイトルに「◯分前: 2台接続中」の形で表示する。
+**経過時間を必ず併記する**ことで、現在の状態ではないことを示す。
+詳細は [WIDGET_AND_TILE.md](./WIDGET_AND_TILE.md) を参照。
+
 ### 実装
 
 `app/src/main/java/com/tonbiattack/soundcoreswitch/tile/SwitchTileService.kt`

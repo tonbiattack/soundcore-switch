@@ -745,6 +745,47 @@ class AppViewModel(
         }
     }
 
+    /**
+     * 接続先を ID 指定で切り替える（ウィジェットの行から呼ばれる）。
+     *
+     * 保存済みの一覧をそのまま使わず、必ず取り直してから切り替える。
+     * 古い一覧で誤って別の接続先を切るのを避けるため（Issue #54）。
+     */
+    fun switchToTargetById(targetId: String) {
+        if (switchJob?.isActive == true) return
+        val current = _state.value
+        val device = current.selectedDevice ?: current.devices.firstOrNull() ?: return
+        scope.launch {
+            if (_state.value.selectedDevice?.address != device.address) {
+                _state.update { it.copy(selectedDevice = device, targets = TargetsUiState.Loading) }
+                runCatching { settings.setLastSelectedAddress(device.address) }
+            }
+            val fresh = runCatching { targetRepository.fetch(device) }.getOrNull() ?: return@launch
+            val targets = when (fresh) {
+                is TargetListResult.Unavailable -> {
+                    applyTargets(
+                        generation = ++targetsGeneration,
+                        device = device,
+                        next = TargetsUiState.Unavailable(fresh.reason),
+                    )
+                    return@launch
+                }
+                is TargetListResult.Available -> orderTargets.order(
+                    fresh.targets,
+                    _state.value.favoriteTargetIds,
+                )
+            }
+            applyTargets(
+                generation = ++targetsGeneration,
+                device = device,
+                next = TargetsUiState.Ready(TargetSnapshot(targets, now())),
+            )
+            val target = targets.firstOrNull { it.id.equals(targetId, ignoreCase = true) }
+                ?: return@launch
+            switchTo(target)
+        }
+    }
+
     private fun updatePresets(next: List<SwitchPreset>) {
         _state.update { it.copy(presets = next, presetIssues = emptyMap()) }
         onPresetsChanged?.invoke(next)
