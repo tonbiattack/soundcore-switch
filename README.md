@@ -251,6 +251,7 @@ desktop/                       # Windows
 | [docs/QUICK_ACCESS.md](docs/QUICK_ACCESS.md) | クイック設定タイルとシステムトレイ |
 | [docs/WIDGET_AND_TILE.md](docs/WIDGET_AND_TILE.md) | Android のホーム画面ウィジェットとタイル |
 | [docs/CLI.md](docs/CLI.md) | Windows の CLI（接続先指定・JSON・終了コード・排他） |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | 切り替えの成功率・所要時間・内訳の実測 |
 
 開発方針・ブランチ運用・守るべき原則は [AGENTS.md](AGENTS.md) にまとめています。
 

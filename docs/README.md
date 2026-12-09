@@ -40,6 +40,7 @@ Soundcore Switch の設計・調査・検証の記録。
 | [QUICK_ACCESS.md](./QUICK_ACCESS.md) | クイック設定タイルとシステムトレイ | 常駐機能を変えるとき |
 | [WIDGET_AND_TILE.md](./WIDGET_AND_TILE.md) | Android のホーム画面ウィジェットとタイル（最終状態の表示・行タップ） | ウィジェット／タイルを変えるとき |
 | [CLI.md](./CLI.md) | Windows の CLI（接続先指定・JSON・終了コード・排他） | CLI を変えるとき |
+| [BENCHMARK.md](./BENCHMARK.md) | 切り替えの成功率・所要時間・内訳の実測（`scripts/benchmark-switch.ps1`） | 待ち時間・測定方法を変えるとき |
 | [DEVICE_WARDEN.md](./DEVICE_WARDEN.md) | 実機のリース運用（heartbeat の落とし穴） | 実機運用を変えるとき |
 
 ## コードとの対応

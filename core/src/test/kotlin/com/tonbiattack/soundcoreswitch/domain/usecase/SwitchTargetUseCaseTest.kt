@@ -98,7 +98,10 @@ class SwitchTargetUseCaseTest {
     }
 
     @Test
-    fun `再取得自体に失敗したら成功にしない`() = runTest {
+    fun `再取得できなくてもアダプタが確認済みなら成功として扱う`() = runTest {
+        // 接続を使い回すと、再取得の一覧が不完全になることがある（実機で確認）。
+        // アダプタは一覧の再取得と維持の確認まで済ませているため、
+        // ここでの取得失敗で「失敗」にすると、実際に切り替わったのに失敗と表示してしまう。
         val adapter = FakeMultipointAdapter(
             modelId = modelId,
             switchResult = SwitchResult.Confirmed(target()),
@@ -107,7 +110,7 @@ class SwitchTargetUseCaseTest {
 
         val result = useCase(adapter).execute(earbuds(), target())
 
-        assertEquals(SwitchResult.Failed(FailureReason.Timeout), result)
+        assertEquals(SwitchResult.Confirmed(target()), result)
     }
 
     @Test
