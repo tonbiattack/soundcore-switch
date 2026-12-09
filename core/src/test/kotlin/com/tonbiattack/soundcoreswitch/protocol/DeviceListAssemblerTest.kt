@@ -77,6 +77,24 @@ class DeviceListAssemblerTest {
     }
 
     @Test
+    fun `内容が同一の重複パケットは1つに畳んで完全と判定する`() {
+        // 接続を使い回すと、イヤホンが同じ一覧を再送したぶんが次の取得に混ざる
+        // （実機で 8 パケットの一覧が 16 件届いた）。同一内容なら畳める。
+        val snapshot = DeviceListAssembler.assemble(
+            listOf(
+                chunk(2, 1, listOf(device("AA:AA:AA:AA:AA:01", "端末A", true))),
+                chunk(2, 2, listOf(device("AA:AA:AA:AA:AA:02", "端末B", false))),
+                chunk(2, 1, listOf(device("AA:AA:AA:AA:AA:01", "端末A", true))),
+                chunk(2, 2, listOf(device("AA:AA:AA:AA:AA:02", "端末B", false))),
+            ),
+        )
+
+        assertTrue("同一内容の重複は畳んで完全になること", snapshot.isComplete)
+        assertEquals(2, snapshot.receivedCount)
+        assertEquals(2, snapshot.devices.size)
+    }
+
+    @Test
     fun `異なるパケットに同じ端末が含まれたら完全としない`() {
         val snapshot = DeviceListAssembler.assemble(
             listOf(

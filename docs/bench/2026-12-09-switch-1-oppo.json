@@ -1,0 +1,39 @@
+{
+  "runs": 1,
+  "successes": 1,
+  "successRate": 100.0,
+  "switchMs": {
+    "median": 3334.0,
+    "p95": 3334.0,
+    "min": 3334.0,
+    "max": 3334.0
+  },
+  "totalMs": {
+    "median": 4288.0,
+    "p95": 4288.0
+  },
+  "phases": {
+    "sample": 1,
+    "list": 211.0,
+    "disconnect": 2192.0,
+    "connect": 65.0,
+    "confirm": 1164.0,
+    "settle": 1000.0,
+    "retention": 2002.0
+  },
+  "conditions": {
+    "earbuds": "Space A40",
+    "target": "OPPO",
+    "intervalSeconds": 5
+  },
+  "results": [
+    {
+      "run": 1,
+      "ok": true,
+      "exitCode": 0,
+      "totalMs": 4288,
+      "switchMs": 3334,
+      "output": "切り替えました: OPPO Reno13 A（3334ms）"
+    }
+  ]
+}

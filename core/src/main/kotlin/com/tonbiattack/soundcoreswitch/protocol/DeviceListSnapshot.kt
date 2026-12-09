@@ -46,7 +46,7 @@ data class DeviceListSnapshot(
  * - `total` が全パケットで一致するか
  * - `index` が 1..total の範囲に収まっているか
  * - 欠番が無いか
- * - 重複した `index` が無いか
+ * - 重複した `index` が、内容の異なるパケットになっていないか（内容が同一の重複は畳む）
  *
  * 1つでも破れていれば「不完全」として扱う。**推測で埋めない。**
  * 埋めると、存在しない端末を実在すると誤認させる危険がある。
@@ -94,9 +94,12 @@ object DeviceListAssembler {
             )
         }
 
-        // 重複した index があれば、どちらが正しいか決められない。
-        val byIndex = inRange.groupBy { it.index }
-        if (byIndex.any { (_, group) -> group.size > 1 }) {
+        // 同じ index が複数届くことがある。接続を使い回すと、イヤホンが同じ一覧を
+        // 再送したぶんが次の取得に混ざる（実機で 8 パケットの一覧が 16 件届いた）。
+        // 内容が同一なら同じパケットの重複として1つに畳む。内容が異なる場合は
+        // どの時点の状態か決められないため、不完全として扱う（推測で埋めない）。
+        val deduped = inRange.groupBy { it.index }.mapValues { (_, group) -> group.distinct() }
+        if (deduped.any { (_, group) -> group.size > 1 }) {
             return DeviceListSnapshot(
                 devices = emptyList(),
                 isComplete = false,
@@ -106,7 +109,7 @@ object DeviceListAssembler {
         }
 
         // パケット番号順に連結する。受信順に依存しない。
-        val ordered = byIndex.toSortedMap().values.map { it.single() }
+        val ordered = deduped.toSortedMap().values.map { it.single() }
         val devices = ordered.flatMap { it.devices }
         // 同じ接続先が複数の応答に混じると、異なる時点の状態が混在した可能性がある。
         // どちらが最新かは判断できないため、操作に使える完全な一覧として扱わない。

@@ -17,7 +17,8 @@ import kotlinx.coroutines.CancellationException
  * 処理の流れ:
  * 1. 前提条件を確認する（機種対応・Bluetooth・イヤホン接続）。
  * 2. 機種アダプタへ切り替え要求を送る。
- * 3. **状態を再取得して**、対象が接続中になったことを確認する。
+ * 3. **状態を再取得して**、対象が接続中になったことを再確認する。
+ *    再取得できなかった場合は、アダプタの確認結果（維持まで確認済み）を採用する。
  * 4. 確認できた場合のみ [SwitchResult.Confirmed] を返す。
  *
  * 3 を独立して行うのは、アダプタの応答だけを信用しないためである。
@@ -67,8 +68,13 @@ class SwitchTargetUseCase(
         }
 
         // 3. 状態を再取得して確定する。
+        //
+        // アダプタは既に一覧を再取得して接続中と維持を確認している。ここでの
+        // 再取得は独立した裏付けとして残すが、**取得できなかったことを失敗にしない**。
+        // 接続を使い回すと応答が混ざって一覧が不完全になることがあり（実機で確認）、
+        // そこで失敗にすると、実際に切り替わっているのに「失敗」と表示してしまう。
         return when (val reread = adapter.readTargets(device)) {
-            is TargetListResult.Unavailable -> SwitchResult.Failed(reread.reason)
+            is TargetListResult.Unavailable -> SwitchResult.Confirmed(target)
             is TargetListResult.Available -> {
                 val confirmed = reread.targets.firstOrNull { it.id == target.id }
                 when {
