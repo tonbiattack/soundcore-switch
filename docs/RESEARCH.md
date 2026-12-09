@@ -278,12 +278,17 @@ Issue #50 のために、優先順位をイヤホンへ保存できるか、自�
 | 計測 | アダプタが要求から確認までを測り、`SwitchResult.Confirmed.elapsedMillis` で返す。画面は「1.2秒」、CLI は `切り替えました: ...（1234ms）` と出す |
 | 内訳 | `%APPDATA%\SoundcoreSwitch\adapter.log` に `切り替え所要 合計=...ms 一覧=... 切断=... 接続=... 確認=... 待機=... 維持=...` を残す。どこで待たされているかを後から切り分けられる |
 | 接続の使い回し | 1回の切り替えの間だけ RFCOMM を1本のまま使う（`SoundcoreTransport.openSession`）。開けない実装では従来どおり1コマンド1接続へ自動で戻す |
-| 実装範囲 | Windows のみ。Android は `BluetoothSocket` の受信待ちを閉じて打ち切る方式で、待ち時間でソケットが死ぬ。再設計は別 Issue |
-| 確認方法 | `SoundcoreMultipointAdapter.withChannel` が、セッション利用時と1コマンド1接続時で同じ結果を返すことをユニットテストで確認（`SessionReuseTest`） |
+| 実装範囲 | Windows と Android。Android は `AndroidRfcommSession` が受信バッファとフレーム数をコマンド間で持ち越す（2026-12-09） |
+| Android の打ち切り | `BluetoothSocket` の読み取りはコルーチンのキャンセルで止まらない。待ち時間を見張るコルーチンからソケットを閉じて打ち切るため、**タイムアウトしたセッションは以後使えない**（再送は新しいセッションで行う） |
+| 確認方法 | `SoundcoreMultipointAdapter.withChannel` が、セッション利用時と1コマンド1接続時で同じ結果を返すことをユニットテストで確認（`SessionReuseTest`）。Android の実機での使い回しは**未検証** |
 | 固定待機の見直し | 接続後の確認は 0.2 秒後に1回目、以降 0.25 秒間隔（最大約 6 秒）。切断の確認は 1.5 秒後に1回目、以降 0.4 秒間隔（最大約 5 秒）。長い固定待機をやめ、状態を短い間隔で取り直す（Issue #53） |
 | 重複取得 | 切り替え後に `SwitchTargetUseCase` が**もう一度**一覧を取り直すのは意図的。アダプタの応答を鵜呑みにしない規則（仕様書 F-04 / Issue #4）のため残す。テスト `SwitchTargetUseCaseTest` が「アダプタが Confirmed を返しても実際の状態が違えば失敗」を固定している |
 
 実機での短縮幅は、イヤホンが接続中でないと接続自体が成立しないため**未測定**。
 イヤホンを装着して接続した状態で `list` を実行し、`adapter.log` の
 `一覧取得 所要=` と `接続を使い回す` の有無で確認する。
+
+Android 実機での確認も同様に**未実施**（2026-12-09 時点でイヤホンが切断中だったため）。
+確認するときは、`list` の所要時間と、`logcat -s SoundcoreSession` に
+`受信フレーム ... 件（セッション）` が出ることを見る。
 
