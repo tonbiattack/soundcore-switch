@@ -27,7 +27,7 @@ GitHub Actions が生成する debug 鍵は**実行ごとに異なる**。
 
 ```powershell
 # 1. versionCode を上げる（インストール済みより必ず大きくする）
-.\scripts\gradle.ps1 :app:assembleDebug '-PappVersionCode=3' '-PappVersionName=0.1.2'
+.\scripts\gradle.ps1 :app:assembleDebug '-PappVersionCode=4' '-PappVersionName=0.1.3'
 
 # 2. 署名とバージョンを確認する
 $tools = "$env:ANDROID_HOME\build-tools\37.0.0"
@@ -89,14 +89,17 @@ MSI を実行する。`perUserInstall = true` のため管理者権限は不要�
 
 ```powershell
 # タグを打って push する（CI がテストを実行する）
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.3
+git push origin v0.1.3
 
 # リリースを作成し、APK と MSI を添付する
-gh release create v0.1.2 `
-    --title "Soundcore Switch 0.1.2" `
+# APK のファイル名は Obtainium が版を判別しやすいよう SoundcoreSwitch-<version>.apk にする
+# （`gh release create` の `#ラベル` は表示名で、asset 名はファイル名のままになる）
+Copy-Item app\build\outputs\apk\debug\app-debug.apk "$env:TEMP\SoundcoreSwitch-0.1.3.apk" -Force
+gh release create v0.1.3 `
+    --title "Soundcore Switch 0.1.3" `
     --notes-file release-notes.md `
-    "app\build\outputs\apk\debug\app-debug.apk#Soundcore Switch Android APK" `
+    "$env:TEMP\SoundcoreSwitch-0.1.3.apk#Soundcore Switch 0.1.3 Android APK" `
     "desktop\build\compose\binaries\main\msi\SoundcoreSwitch-1.0.0.msi#Windows Installer"
 ```
 
@@ -127,8 +130,24 @@ gh release create v0.1.2 `
 
 利用者が Obtainium にリポジトリ URL を登録すると、新しいリリースを検出して更新できる。
 
-- 公開リポジトリ: URL を登録するだけでよい
-- 非公開リポジトリ: GitHub のアクセストークンが必要（Contents の読み取り権限）
+### 追加手順（利用者向け）
+
+1. Obtainium の「アプリを追加」で次の URL を入れる
+   `https://github.com/tonbiattack/soundcore-switch`
+2. ソースは「GitHub」、リリースは「最新のリリース」を使う
+3. APK の絞り込みは既定のまま（または `\.apk$`）でよい
+4. リリースは**プレリリースにしない**（プレリリースを含めない設定だと検出されない）
+
+### 配布側の前提
+
+- **同じ署名鍵で署名する。** 鍵が変わると上書き更新できない（0.1.1 → 0.1.2 で実際に発生）
+- **`versionCode` を前回より大きくする。** 同じ値だと「更新なし」と判定される
+- **リリースに APK を asset として添付する。** CI のアーティファクトだけでは Obtainium は拾わない
+- APK の asset 名は `SoundcoreSwitch-<version>.apk` にする（版の判別と、MSI との取り違え防止）
+
+### 非公開リポジトリだった場合
+
+GitHub のアクセストークンが必要（Contents の読み取り権限）。現在は公開リポジトリのため不要。
 
 ## 7. リリース前チェックリスト
 
