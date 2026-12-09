@@ -67,11 +67,11 @@ class SwitchWidgetProvider : AppWidgetProvider() {
             if (snapshot == null) {
                 views.setTextViewText(
                     R.id.widget_header,
-                    "状態は未取得です（アプリを開いて更新してください）",
+                    "状態は未取得です（アプリで更新）",
                 )
                 ROWS.forEach { views.setViewVisibility(it.container, View.GONE) }
                 views.setTextViewText(R.id.widget_footer, "タップでアプリを開きます")
-                views.setOnClickPendingIntent(R.id.widget_header, openApp(context, 0, null))
+                views.setOnClickPendingIntent(R.id.widget_root, openApp(context, 0, null))
                 return views
             }
 
@@ -80,7 +80,7 @@ class SwitchWidgetProvider : AppWidgetProvider() {
                 R.id.widget_header,
                 "接続中: $earbuds（${snapshot.ageLabel(now)}）",
             )
-            views.setOnClickPendingIntent(R.id.widget_header, openApp(context, 0, null))
+            views.setOnClickPendingIntent(R.id.widget_root, openApp(context, 0, null))
 
             ROWS.forEachIndexed { index, row ->
                 val target = snapshot.targets.getOrNull(index)
