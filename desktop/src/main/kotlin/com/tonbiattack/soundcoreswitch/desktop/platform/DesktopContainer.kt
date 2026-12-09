@@ -81,6 +81,14 @@ class DesktopContainer {
     private val adapterLog: AdapterLog = AdapterLog(File(storageDir, ADAPTER_LOG_FILE_NAME))
 
     /**
+     * イヤホンとの通信を直列化する。
+     *
+     * 画面・CLI・トレイは同じイヤホンを共有する。同時に操作すると応答が混ざり、
+     * 誤った接続先を切断する恐れがあるため、操作の間だけロックする。
+     */
+    private val switchLock: SwitchLock = SwitchLock(File(storageDir, SWITCH_LOCK_FILE_NAME))
+
+    /**
      * 機種 ID からアダプタを引くレジストリ。
      *
      * 実機検証が完了した機種だけを登録する。登録と
@@ -101,24 +109,32 @@ class DesktopContainer {
         DefaultMultipointAdapterRegistry(
             mapOf(
                 // Liberty 4 NC (A3947)。
-                SoundcoreMultipointAdapter.MODEL_ID to SoundcoreMultipointAdapter(
-                    transport = transport,
-                    thisDeviceIdProvider = thisDeviceId,
-                    thisDeviceNameProvider = thisDeviceName,
-                    protectionProvider = protection,
-                    logger = adapterLog::write,
+                SoundcoreMultipointAdapter.MODEL_ID to locked(
+                    SoundcoreMultipointAdapter(
+                        transport = transport,
+                        thisDeviceIdProvider = thisDeviceId,
+                        thisDeviceNameProvider = thisDeviceName,
+                        protectionProvider = protection,
+                        logger = adapterLog::write,
+                    ),
                 ),
                 // Space A40 (A3936)。2026-11-17 に実機で一覧取得・切断・接続を確認。
-                SoundcoreMultipointAdapter.SPACE_A40_MODEL_ID to SoundcoreMultipointAdapter(
-                    transport = transport,
-                    thisDeviceIdProvider = thisDeviceId,
-                    thisDeviceNameProvider = thisDeviceName,
-                    protectionProvider = protection,
-                    logger = adapterLog::write,
+                SoundcoreMultipointAdapter.SPACE_A40_MODEL_ID to locked(
+                    SoundcoreMultipointAdapter(
+                        transport = transport,
+                        thisDeviceIdProvider = thisDeviceId,
+                        thisDeviceNameProvider = thisDeviceName,
+                        protectionProvider = protection,
+                        logger = adapterLog::write,
+                    ),
                 ),
             ),
         )
     }
+
+    /** アダプタを排他制御で包む。画面も CLI も同じロックを通る。 */
+    private fun locked(adapter: MultipointAdapter): MultipointAdapter =
+        LockedMultipointAdapter(adapter, switchLock)
 
     val targetRepository: TargetRepository = DefaultTargetRepository(registry)
 
@@ -163,6 +179,9 @@ private const val LEGACY_CACHE_FILE_NAME = "target_cache.properties"
 
 /** アダプタの診断ログのファイル名。 */
 private const val ADAPTER_LOG_FILE_NAME = "adapter.log"
+
+/** 操作の排他制御に使うロックファイル名。 */
+private const val SWITCH_LOCK_FILE_NAME = "switch.lock"
 
 /** 設定のファイル名。 */
 private const val SETTINGS_FILE_NAME = "settings.properties"
