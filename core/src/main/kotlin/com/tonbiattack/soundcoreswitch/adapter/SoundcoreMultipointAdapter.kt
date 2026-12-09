@@ -12,6 +12,7 @@ import com.tonbiattack.soundcoreswitch.domain.model.SwitchResult
 import com.tonbiattack.soundcoreswitch.domain.model.TargetKind
 import com.tonbiattack.soundcoreswitch.domain.model.TargetListResult
 import com.tonbiattack.soundcoreswitch.domain.usecase.SelectDisconnectCandidateUseCase
+import com.tonbiattack.soundcoreswitch.protocol.CommandChannel
 import com.tonbiattack.soundcoreswitch.protocol.DeviceListAssembler
 import com.tonbiattack.soundcoreswitch.protocol.DeviceListSnapshot
 import com.tonbiattack.soundcoreswitch.protocol.LogRedaction
@@ -111,15 +112,19 @@ class SoundcoreMultipointAdapter(
             ?: return TargetListResult.Unavailable(FailureReason.UnsupportedModel)
 
         return try {
-            val snapshot = fetchDevices(device.address, modelCode)
-            when {
-                snapshot == null ->
-                    TargetListResult.Unavailable(FailureReason.TargetListUnavailable)
-                // 部分取得は「取得不可」として扱う。不完全な一覧を
-                // 「接続先がこれだけ」と表示すると、存在する端末を隠してしまう。
-                !snapshot.isComplete ->
-                    TargetListResult.Unavailable(FailureReason.TargetListIncomplete)
-                else -> TargetListResult.Available(snapshot.devices.map { it.toTarget() })
+            withChannel(device.address, modelCode) { channel ->
+                val startedAt = System.nanoTime()
+                val snapshot = fetchDevices(channel)
+                logger("一覧取得 所要=${elapsedMillis(startedAt)}ms")
+                when {
+                    snapshot == null ->
+                        TargetListResult.Unavailable(FailureReason.TargetListUnavailable)
+                    // 部分取得は「取得不可」として扱う。不完全な一覧を
+                    // 「接続先がこれだけ」と表示すると、存在する端末を隠してしまう。
+                    !snapshot.isComplete ->
+                        TargetListResult.Unavailable(FailureReason.TargetListIncomplete)
+                    else -> TargetListResult.Available(snapshot.devices.map { it.toTarget() })
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -159,14 +164,23 @@ class SoundcoreMultipointAdapter(
         )
 
         return try {
+            withChannel(device.address, modelCode) { channel ->
             // 切り替えの判断には完全な一覧だけを使う。
             // 部分取得で判断すると、存在する端末を「無い」と誤認して
             // 誤った切断対象を選ぶ恐れがある。
-            val before = fetchCompleteDevices(device.address, modelCode)
-                ?: return SwitchResult.Failed(FailureReason.TargetListIncomplete)
+            val switchStartedAt = System.nanoTime()
+            val listStartedAt = System.nanoTime()
+            val before = fetchCompleteDevices(channel)
+                ?: return@withChannel SwitchResult.Failed(FailureReason.TargetListIncomplete)
+            val listMillis = elapsedMillis(listStartedAt)
+            var disconnectMillis = 0L
+            var connectMillis = 0L
+            var confirmMillis = 0L
+            var retentionMillis = 0L
+            var settleMillis = 0L
 
             val wanted = before.firstOrNull { it.mac.equals(target.id, ignoreCase = true) }
-                ?: return SwitchResult.Failed(FailureReason.TargetNotFound)
+                ?: return@withChannel SwitchResult.Failed(FailureReason.TargetNotFound)
 
             // 既に対象が接続中なら、切断して繋ぎ直す必要はない。
             //
@@ -175,32 +189,33 @@ class SoundcoreMultipointAdapter(
             // 「切り替えました」と表示してしまい、利用者は理由が分からない。
             // 少し待って維持されているかを確かめてから成功とする。
             if (wanted.connected) {
-                val kept = retentionAt(device.address, modelCode, wanted.mac)
+                val kept = retentionAt(channel, wanted.mac)
                 logger("既に接続中: 維持=${kept}")
                 // 維持が確認できた、または読み取り失敗で判断できない場合は
                 // 現状を尊重して成功とする（読み取り失敗で操作を妨げない）。
-                if (kept != false) return SwitchResult.Confirmed(wanted.toTarget())
+                if (kept != false) return@withChannel SwitchResult.Confirmed(wanted.toTarget())
             }
 
             // ここから先は接続コマンドが必要。対象が「接続中と報告されたが
             // 実際には切れていた」可能性があるため、一覧を取り直して判断する。
             val list = if (wanted.connected) {
-                fetchCompleteDevices(device.address, modelCode)
-                    ?: return SwitchResult.Failed(FailureReason.TargetListIncomplete)
+                fetchCompleteDevices(channel)
+                    ?: return@withChannel SwitchResult.Failed(FailureReason.TargetListIncomplete)
             } else {
                 before
             }
             val current = list.firstOrNull { it.mac.equals(target.id, ignoreCase = true) }
-                ?: return SwitchResult.Failed(FailureReason.TargetNotFound)
+                ?: return@withChannel SwitchResult.Failed(FailureReason.TargetNotFound)
             if (current.connected) {
                 // 取り直したら接続中に戻っていた。改めて接続する必要はない。
-                return SwitchResult.Confirmed(current.toTarget())
+                return@withChannel SwitchResult.Confirmed(current.toTarget())
             }
 
             // 接続上限に達しているなら、先に1台を切断する。
             // これをしないと接続コマンドが無視される（実機で確認済み）。
             val connected = list.filter { it.connected }.map { it.toTarget() }
             if (connected.size >= maxConnections) {
+                val disconnectStartedAt = System.nanoTime()
                 val selection = selectCandidate.select(
                     connected,
                     protection,
@@ -218,7 +233,7 @@ class SoundcoreMultipointAdapter(
                     // 安全に切断できる端末が無い。誤切断を避けて中止する。
                     val reason = selection.blockReason ?: DisconnectBlockReason.NoConnectedTargets
                     logger("切断候補を選べないため中止する: $reason")
-                    return SwitchResult.Failed(FailureReason.CannotFreeConnectionSlot(reason))
+                    return@withChannel SwitchResult.Failed(FailureReason.CannotFreeConnectionSlot(reason))
                 }
 
                 // 切断は対象によって拒否されることがある（実機で確認）。
@@ -236,8 +251,7 @@ class SoundcoreMultipointAdapter(
                 var freed = false
                 for (victim in candidates) {
                     sendCommand(
-                        mac = device.address,
-                        modelCode = modelCode,
+                        channel = channel,
                         command = SoundcoreProtocol.Cmd.DISCONNECT_DEVICE,
                         body = SoundcoreProtocol.parseMac(victim.id),
                     )
@@ -249,7 +263,7 @@ class SoundcoreMultipointAdapter(
                     // 反映するまで時間がかかるため、1回だけ見て「切断できなかった」と
                     // 判定すると、実際には切れているのに次の候補へ進んでしまう
                     // （実機で切り替えが不安定になる原因）。
-                    val outcome = awaitDisconnected(device.address, modelCode, victim.id)
+                    val outcome = awaitDisconnected(channel, victim.id)
                     when (outcome) {
                         DisconnectOutcome.DISCONNECTED -> {
                             freed = true
@@ -260,7 +274,7 @@ class SoundcoreMultipointAdapter(
                         // これ以上進むと何もできなくなるため中止する。
                         DisconnectOutcome.LOST_CONNECTION -> {
                             logger("切断後に通信が途切れた。操作元を切った可能性があるため中止する")
-                            return SwitchResult.Failed(
+                            return@withChannel SwitchResult.Failed(
                                 FailureReason.CannotFreeConnectionSlot(
                                     DisconnectBlockReason.CutThisDevice,
                                 ),
@@ -273,16 +287,18 @@ class SoundcoreMultipointAdapter(
                 if (!freed) {
                     // 1台も切断できなかった。上限が空かないため接続しても無駄になる。
                     logger("切断できた端末が無いため中止する")
-                    return SwitchResult.Failed(FailureReason.SwitchUnconfirmed)
+                    return@withChannel SwitchResult.Failed(FailureReason.SwitchUnconfirmed)
                 }
+                disconnectMillis = elapsedMillis(disconnectStartedAt)
             }
 
+            val connectStartedAt = System.nanoTime()
             sendCommand(
-                mac = device.address,
-                modelCode = modelCode,
+                channel = channel,
                 command = SoundcoreProtocol.Cmd.CONNECT_DEVICE,
                 body = SoundcoreProtocol.parseMac(wanted.mac),
             )
+            connectMillis = elapsedMillis(connectStartedAt)
             logger("接続コマンド送信 target=${LogRedaction.deviceId(wanted.mac)}")
 
             // 状態を再取得して、実際に接続中になったことを確認する。
@@ -290,43 +306,57 @@ class SoundcoreMultipointAdapter(
             // 1回だけだと、まだ反映されていない瞬間を見て「失敗」と誤判定する。
             var confirmed: RawDevice? = null
             var lastList: List<RawDevice>? = null
+            val confirmStartedAt = System.nanoTime()
             for (attempt in 0 until CONFIRM_ATTEMPTS) {
                 delay(
                     if (attempt == 0) confirmInitialDelayMillis else confirmRetryIntervalMillis,
                 )
-                val current = fetchCompleteDevices(device.address, modelCode) ?: continue
+                val current = fetchCompleteDevices(channel) ?: continue
                 lastList = current
                 confirmed = current.firstOrNull { it.mac.equals(wanted.mac, ignoreCase = true) }
                 logger("確認${attempt + 1}回目 ${LogRedaction.deviceList(current)}")
                 if (confirmed?.connected == true) break
             }
 
-            if (lastList == null) return SwitchResult.Failed(FailureReason.SwitchUnconfirmed)
+            confirmMillis = elapsedMillis(confirmStartedAt)
+            if (lastList == null) return@withChannel SwitchResult.Failed(FailureReason.SwitchUnconfirmed)
             val finalTarget = confirmed
-                ?: return SwitchResult.Failed(FailureReason.TargetNotFound)
+                ?: return@withChannel SwitchResult.Failed(FailureReason.TargetNotFound)
 
             if (finalTarget.connected) {
                 // 切り替えが成立した。イヤホンが次のコマンドを受け付けられるように
                 // なるまで待つ。待たずに連続で切り替えると、前の処理が終わっておらず
                 // 「応答がありませんでした」になる（実機で確認）。
+                val settleStartedAt = System.nanoTime()
                 delay(switchSettleMillis)
+                settleMillis = elapsedMillis(settleStartedAt)
 
                 // 落ち着いた後も接続が維持されているかを確認する。
                 //
                 // 実機で「接続直後は接続中になるが、少し経つと切断中に戻る」
                 // 現象が報告されている。接続コマンドの直後だけを見て成功と
                 // 判定すると、この「すぐ切れる」状態を成功として表示してしまう。
-                val kept = retentionAt(device.address, modelCode, wanted.mac)
+                val retentionStartedAt = System.nanoTime()
+                val kept = retentionAt(channel, wanted.mac)
+                retentionMillis = elapsedMillis(retentionStartedAt)
                 logger("落ち着き後の確認: 維持=$kept")
 
                 if (kept == false) {
                     // 接続は一瞬成立したが維持されなかった。
                     // 成功として返すと「切り替えたのに戻る」と利用者を混乱させる。
-                    return SwitchResult.Failed(FailureReason.SwitchNotRetained)
+                    return@withChannel SwitchResult.Failed(FailureReason.SwitchNotRetained)
                 }
-                SwitchResult.Confirmed(finalTarget.toTarget())
+                // 時間の内訳を残す。どこで待たされているかを後から判断できるようにする。
+                // 合計は画面・CLI にも出す（docs/RESEARCH.md §9.3）。
+                logger(
+                    "切り替え所要 合計=${elapsedMillis(switchStartedAt)}ms " +
+                        "一覧=${listMillis} 切断=${disconnectMillis} 接続=${connectMillis} " +
+                        "確認=${confirmMillis} 待機=${settleMillis} 維持=${retentionMillis}",
+                )
+                SwitchResult.Confirmed(finalTarget.toTarget(), elapsedMillis(switchStartedAt))
             } else {
                 SwitchResult.Failed(FailureReason.SwitchUnconfirmed)
+            }
             }
         } catch (e: CancellationException) {
             throw e
@@ -353,11 +383,55 @@ class SoundcoreMultipointAdapter(
      *
      * @return 取得できなければ null。部分取得の場合は [DeviceListSnapshot.isComplete] が false。
      */
-    private suspend fun fetchDevices(mac: String, modelCode: String): DeviceListSnapshot? {
+    /**
+     * 1回の操作の中で接続を使い回す。
+     *
+     * 接続の確立には毎回時間がかかるため、対応している実装では1回の切り替えの間
+     * ソケットを共有する（`docs/RESEARCH.md` §9）。
+     * 開けない実装（Android・テスト用の偽物）では、従来どおり1コマンド1接続で実行する。
+     *
+     * @param mac イヤホンの MAC アドレス。
+     * @param modelCode 機種コード。
+     * @param block 同じチャネルで複数のコマンドを送る処理。
+     */
+    private suspend fun <T> withChannel(
+        mac: String,
+        modelCode: String,
+        block: suspend (CommandChannel) -> T,
+    ): T {
+        val session = try {
+            transport.openSession(mac, modelCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger("セッションを開けないため1コマンド1接続で続行: ${LogRedaction.error(e)}")
+            null
+        }
+        if (session == null) {
+            logger("1コマンド1接続で実行する")
+            return block(directChannel(mac, modelCode))
+        }
+        logger("接続を使い回す")
+        return try {
+            block(session)
+        } finally {
+            runCatching { session.close() }
+        }
+    }
+
+    /** 1コマンド1接続のチャネル。 */
+    private fun directChannel(mac: String, modelCode: String): CommandChannel =
+        CommandChannel { packet, expectedCommand, timeoutMillis ->
+            transport.exchange(mac, modelCode, packet, expectedCommand, timeoutMillis)
+        }
+
+    /** 開始からの経過ミリ秒。 */
+    private fun elapsedMillis(startedAt: Long): Long =
+        (System.nanoTime() - startedAt) / 1_000_000L
+
+    private suspend fun fetchDevices(channel: CommandChannel): DeviceListSnapshot? {
         val packet = SoundcoreProtocol.buildPacket(SoundcoreProtocol.Cmd.GET_DEVICES)
-        val frames = transport.exchange(
-            mac = mac,
-            modelCode = modelCode,
+        val frames = channel.exchange(
             packet = packet,
             expectedCommand = SoundcoreProtocol.Rsp.DUAL_DEVICES,
             timeoutMillis = timeoutMillis,
@@ -387,21 +461,17 @@ class SoundcoreMultipointAdapter(
      * 不完全な一覧では判断しない。
      */
     private suspend fun fetchCompleteDevices(
-        mac: String,
-        modelCode: String,
-    ): List<RawDevice>? = fetchDevices(mac, modelCode)?.completeOrNull()
+        channel: CommandChannel,
+    ): List<RawDevice>? = fetchDevices(channel)?.completeOrNull()
 
     /** 応答を待たないコマンドを送る。 */
     private suspend fun sendCommand(
-        mac: String,
-        modelCode: String,
+        channel: CommandChannel,
         command: ByteArray,
         body: ByteArray,
     ) {
         val packet = SoundcoreProtocol.buildPacket(command, body)
-        val frames = transport.exchange(
-            mac = mac,
-            modelCode = modelCode,
+        val frames = channel.exchange(
             packet = packet,
             expectedCommand = null,
             timeoutMillis = timeoutMillis,
@@ -425,12 +495,11 @@ class SoundcoreMultipointAdapter(
      *   一覧を取得できず判断できなければ null。
      */
     private suspend fun retentionAt(
-        mac: String,
-        modelCode: String,
+        channel: CommandChannel,
         targetId: String,
     ): Boolean? {
         delay(retentionSettleMillis)
-        val current = fetchCompleteDevices(mac, modelCode) ?: return null
+        val current = fetchCompleteDevices(channel) ?: return null
         val entry = current.firstOrNull { it.mac.equals(targetId, ignoreCase = true) }
             ?: return false
         return entry.connected
@@ -450,8 +519,7 @@ class SoundcoreMultipointAdapter(
      * @return 確認結果。
      */
     private suspend fun awaitDisconnected(
-        mac: String,
-        modelCode: String,
+        channel: CommandChannel,
         targetId: String,
     ): DisconnectOutcome {
         var consecutiveFailures = 0
@@ -461,7 +529,7 @@ class SoundcoreMultipointAdapter(
             )
             // 完全な一覧でしか切断を確認しない。部分取得では
             // 「一覧に無い＝切断された」と誤認する恐れがある。
-            val current = fetchCompleteDevices(mac, modelCode)
+            val current = fetchCompleteDevices(channel)
             if (current == null) {
                 consecutiveFailures++
                 logger("切断確認${attempt + 1}回目: 一覧を取得できない (${consecutiveFailures}回連続)")
@@ -559,5 +627,6 @@ internal fun guessKind(name: String): TargetKind {
         else -> TargetKind.UNKNOWN
     }
 }
+
 
 

@@ -30,6 +30,7 @@ Soundcore イヤホンのマルチポイント接続先を、純正アプリを�
 | 実機から毎回取得（キャッシュなし） | ✅ | ✅ | 接続先一覧・状態は保存しない（[Issue #45](https://github.com/tonbiattack/soundcore-switch/issues/45)） |
 | 接続先の優先順位 | ✅ | ✅ | ↑↓ で並べ替え、アプリ内に保存（[Issue #50](https://github.com/tonbiattack/soundcore-switch/issues/50)） |
 | 優先順位に基づく自動切り替え | ✅（未実機検証） | ✅（音声状態は不明のため既定オフ） | 既定は無効。docs/AUTO_SWITCH.md 参照 |
+| 切り替えの所要時間表示 | ✅ | ✅ | 画面は「1.2秒」、CLI は「1234ms」（[Issue #53](https://github.com/tonbiattack/soundcore-switch/issues/53)） |
 | ノイズキャンセリング・EQ・FW更新・再生 | ❌ | ❌ | 仕様書 §2 で対象外 |
 
 ### 対応機種

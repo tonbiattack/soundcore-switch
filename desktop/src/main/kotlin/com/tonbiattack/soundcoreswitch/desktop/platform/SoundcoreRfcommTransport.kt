@@ -5,7 +5,9 @@ import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.IntByReference
+import com.tonbiattack.soundcoreswitch.protocol.CommandChannel
 import com.tonbiattack.soundcoreswitch.protocol.SoundcoreProtocol
+import com.tonbiattack.soundcoreswitch.protocol.SoundcoreSession
 import com.tonbiattack.soundcoreswitch.protocol.SoundcoreTransport
 import com.tonbiattack.soundcoreswitch.protocol.SoundcoreTransportException
 import com.tonbiattack.soundcoreswitch.protocol.SoundcoreUuids
@@ -91,8 +93,9 @@ private const val GUID_SIZE = 16
  * ```
  *
  * 方針:
- * - 1回の [exchange] ごとに接続を開いて閉じる。使い回すとストリームの読み残しで
- *   次の応答がずれるため、必ず新しいソケットにする。
+ * - 1回の切り替えの間は接続を使い回す（[openSession]）。コマンドごとに接続を
+ *   開き直すと、接続の確立に毎回時間がかかる（`docs/RESEARCH.md` §9.3）。
+ * - 使い回せない実装・状況では [exchange] が1コマンド1接続で動く。
  * - ソケットは `try/finally` で必ず `closesocket` する。
  * - 失敗は [SoundcoreTransportException] に変換する。例外メッセージに MAC アドレスを
  *   含めない（仕様書 §6「通信ログには秘密情報を記録しない」）。
@@ -107,105 +110,48 @@ class SoundcoreRfcommTransport : SoundcoreTransport {
         expectedCommand: Int?,
         timeoutMillis: Long,
     ): List<ByteArray> = withContext(Dispatchers.IO) {
-        val socket = openSocket(mac, modelCode)
+        val session = WindowsRfcommSession(openSocket(mac, modelCode))
         try {
-            sendPacket(socket, packet)
-            receiveFrames(socket, expectedCommand, timeoutMillis)
+            session.exchange(packet, expectedCommand, timeoutMillis)
         } finally {
             // 失敗経路でも必ず閉じる。閉じ忘れると RFCOMM のチャネルが枯渇する。
-            Winsock.api.closesocket(socket)
+            session.close()
         }
     }
 
-    /**
-     * RFCOMM の接続を開く。
-     *
-     * @return 接続済みのソケット。失敗時は [SoundcoreTransportException]。
-     */
-    private fun openSocket(mac: String, modelCode: String): Long {
-        if (Winsock.startupError != 0) {
-            throw SoundcoreTransportException(
-                "Winsock を初期化できませんでした (code=${Winsock.startupError})",
-            )
-        }
-
-        val socket = Winsock.api.socket(AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM)
-        if (socket == INVALID_SOCKET) {
-            throw SoundcoreTransportException(
-                "RFCOMM ソケットを作成できませんでした (code=${Winsock.api.WSAGetLastError()})",
-            )
-        }
-
-        // 以降の失敗では必ずソケットを閉じる。開いたまま例外を抜けるとチャネルが残る。
-        try {
-            val endpoint = buildSockaddrBth(
-                mac = mac,
-                serviceClassId = SoundcoreUuids.vendorUuid(modelCode),
-            )
-
-            val result = Winsock.api.connect(socket, endpoint, SOCKADDR_BTH_SIZE)
-            if (result != 0) {
-                val error = Winsock.api.WSAGetLastError()
-                throw SoundcoreTransportException("RFCOMM 接続に失敗しました (code=$error)")
-            }
-        } catch (e: Throwable) {
-            Winsock.api.closesocket(socket)
-            throw e
-        }
-        return socket
+    override suspend fun openSession(
+        mac: String,
+        modelCode: String,
+    ): SoundcoreSession? = withContext(Dispatchers.IO) {
+        WindowsRfcommSession(openSocket(mac, modelCode))
     }
+}
 
-    /**
-     * `SOCKADDR_BTH` を組み立てる。
-     *
-     * 実機検証済みの定義（`Pack = 1`）に厳密に合わせ、バイト列を直接書く。
-     * JNA の `Structure` はアラインメントを挿入するため、`btAddr` の位置がずれて
-     * `connect` が失敗し得る。ここでは自前で並べる。
-     *
-     * ```
-     * ushort addressFamily;  // offset 0
-     * ulong  btAddr;         // offset 2
-     * GUID   serviceClassId; // offset 10
-     * uint   port;           // offset 26
-     * ```
-     */
-    private fun buildSockaddrBth(mac: String, serviceClassId: String): Memory {
-        val buffer = Memory(SOCKADDR_BTH_SIZE.toLong())
-        buffer.clear()
+/**
+ * 接続を開いたままコマンドを送るセッション。
+ *
+ * 受信バッファと「取り出し済みのフレーム数」を持ち越す。前のコマンドの応答が
+ * 遅れて届いても、次のコマンドの応答と取り違えない（`docs/RESEARCH.md` §9.2）。
+ */
+internal class WindowsRfcommSession(
+    private val socket: Long,
+) : SoundcoreSession {
 
-        // addressFamily（リトルエンディアンの ushort）。
-        buffer.setShort(0L, AF_BTH.toShort())
-        // btAddr（リトルエンディアンの ulong）。
-        buffer.setLong(OFFSET_BT_ADDR, parseBluetoothAddress(mac))
-        // serviceClassId（GUID 16 バイト）。
-        buffer.write(OFFSET_SERVICE_CLASS_ID, guidBytes(serviceClassId), 0, GUID_SIZE)
-        // port は 0 のまま（RFCOMM はサービス UUID で解決する）。
-        return buffer
-    }
+    private val accumulator = ByteArrayOutputStream()
 
-    /** パケットを送り切る。`send` は部分書き込みがあり得るためループする。 */
-    private fun sendPacket(socket: Long, packet: ByteArray) {
-        if (packet.isEmpty()) return
+    /** これまでに [accumulator] から取り出したフレーム数。 */
+    private var processedFrames = 0
 
-        val buffer = Memory(packet.size.toLong())
-        buffer.write(0L, packet, 0, packet.size)
+    private var closed = false
 
-        var offset = 0
-        while (offset < packet.size) {
-            val written = Winsock.api.send(
-                socket,
-                buffer.share(offset.toLong()),
-                packet.size - offset,
-                0,
-            )
-            if (written == SOCKET_ERROR) {
-                throw SoundcoreTransportException(
-                    "送信に失敗しました (code=${Winsock.api.WSAGetLastError()})",
-                )
-            }
-            if (written <= 0) throw SoundcoreTransportException("送信できませんでした")
-            offset += written
-        }
+    override suspend fun exchange(
+        packet: ByteArray,
+        expectedCommand: Int?,
+        timeoutMillis: Long,
+    ): List<ByteArray> = withContext(Dispatchers.IO) {
+        if (closed) throw SoundcoreTransportException("接続は既に閉じています")
+        sendPacket(socket, packet)
+        receiveFrames(expectedCommand, timeoutMillis)
     }
 
     /**
@@ -217,10 +163,8 @@ class SoundcoreRfcommTransport : SoundcoreTransport {
      *
      * [expectedCommand] が null のコマンド（切断・接続要求）は応答を使わないため、
      * 最初のフレームが届いた時点で打ち切る。届かなければ短い待ち時間で諦める。
-     * 待ち時間を [timeoutMillis] いっぱいにすると、切り替え1回で十数秒かかってしまう。
      */
     private fun receiveFrames(
-        socket: Long,
         expectedCommand: Int?,
         timeoutMillis: Long,
     ): List<ByteArray> {
@@ -231,9 +175,7 @@ class SoundcoreRfcommTransport : SoundcoreTransport {
         }
         val deadline = System.nanoTime() + waitMillis * NANOS_PER_MILLI
 
-        val accumulator = ByteArrayOutputStream()
         val received = mutableListOf<ByteArray>()
-        var processedFrames = 0
 
         while (true) {
             val remainingMillis = (deadline - System.nanoTime()) / NANOS_PER_MILLI
@@ -286,63 +228,160 @@ class SoundcoreRfcommTransport : SoundcoreTransport {
         return chunks.map { it.index }.toSet().size >= total
     }
 
-    /** 受信タイムアウトを設定する。失敗しても致命的ではないため戻り値は見ない。 */
-    private fun applyReceiveTimeout(socket: Long, timeoutMillis: Long) {
-        val value = IntByReference(
-            timeoutMillis.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
+    override fun close() {
+        if (closed) return
+        closed = true
+        Winsock.api.closesocket(socket)
+    }
+}
+
+/**
+ * RFCOMM の接続を開く。
+ *
+ * @return 接続済みのソケット。失敗時は [SoundcoreTransportException]。
+ */
+private fun openSocket(mac: String, modelCode: String): Long {
+    if (Winsock.startupError != 0) {
+        throw SoundcoreTransportException(
+            "Winsock を初期化できませんでした (code=${Winsock.startupError})",
         )
-        Winsock.api.setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, value, Int.SIZE_BYTES)
     }
 
-    /**
-     * `AA:BB:CC:DD:EE:FF` 形式の MAC を `SOCKADDR_BTH.btAddr` の値にする。
-     *
-     * 実機で検証したとおり、MAC の16進表記をそのまま整数として解釈する。
-     */
-    private fun parseBluetoothAddress(mac: String): Long {
-        val cleaned = mac.replace(":", "").replace("-", "")
-        if (cleaned.length != MAC_HEX_LENGTH) {
-            throw SoundcoreTransportException("MAC アドレスの形式が不正です")
-        }
-        return try {
-            cleaned.toLong(16)
-        } catch (e: NumberFormatException) {
-            throw SoundcoreTransportException("MAC アドレスの形式が不正です", e)
-        }
+    val socket = Winsock.api.socket(AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM)
+    if (socket == INVALID_SOCKET) {
+        throw SoundcoreTransportException(
+            "RFCOMM ソケットを作成できませんでした (code=${Winsock.api.WSAGetLastError()})",
+        )
     }
 
-    /**
-     * ベンダー UUID を Win32 の `GUID` のバイト列にする。
-     *
-     * `GUID` は `Data1`(uint32) / `Data2`(uint16) / `Data3`(uint16) を
-     * **リトルエンディアン**で並べ、続けて `Data4`(8 バイト) をそのまま置く。
-     * UUID 文字列の16進をそのまま並べると `Data1` が逆順になり、
-     * Windows 側で別のサービスとして扱われる。
-     */
-    private fun guidBytes(uuid: String): ByteArray {
-        val parsed = try {
-            UUID.fromString(uuid)
-        } catch (e: IllegalArgumentException) {
-            throw SoundcoreTransportException("ベンダー UUID の形式が不正です", e)
+    // 以降の失敗では必ずソケットを閉じる。開いたまま例外を抜けるとチャネルが残る。
+    try {
+        val endpoint = buildSockaddrBth(
+            mac = mac,
+            serviceClassId = SoundcoreUuids.vendorUuid(modelCode),
+        )
+
+        val result = Winsock.api.connect(socket, endpoint, SOCKADDR_BTH_SIZE)
+        if (result != 0) {
+            val error = Winsock.api.WSAGetLastError()
+            throw SoundcoreTransportException("RFCOMM 接続に失敗しました (code=$error)")
         }
-        val most = parsed.mostSignificantBits
-        val least = parsed.leastSignificantBits
+    } catch (e: Throwable) {
+        Winsock.api.closesocket(socket)
+        throw e
+    }
+    return socket
+}
 
-        val data1 = (most shr 32).toInt()
-        val data2 = ((most shr 16) and 0xFFFF).toInt()
-        val data3 = (most and 0xFFFF).toInt()
+/**
+ * `SOCKADDR_BTH` を組み立てる。
+ *
+ * 実機検証済みの定義（`Pack = 1`）に厳密に合わせ、バイト列を直接書く。
+ * JNA の `Structure` はアラインメントを挿入するため、`btAddr` の位置がずれて
+ * `connect` が失敗し得る。ここでは自前で並べる。
+ *
+ * ```
+ * ushort addressFamily;  // offset 0
+ * ulong  btAddr;         // offset 2
+ * GUID   serviceClassId; // offset 10
+ * uint   port;           // offset 26
+ * ```
+ */
+private fun buildSockaddrBth(mac: String, serviceClassId: String): Memory {
+    val buffer = Memory(SOCKADDR_BTH_SIZE.toLong())
+    buffer.clear()
 
-        return ByteArray(GUID_SIZE) { index ->
-            when (index) {
-                // Data1: リトルエンディアンの 4 バイト。
-                in 0..3 -> ((data1 shr (8 * index)) and 0xFF).toByte()
-                // Data2: リトルエンディアンの 2 バイト。
-                in 4..5 -> ((data2 shr (8 * (index - 4))) and 0xFF).toByte()
-                // Data3: リトルエンディアンの 2 バイト。
-                in 6..7 -> ((data3 shr (8 * (index - 6))) and 0xFF).toByte()
-                // Data4: 文字列の後半16桁をそのまま並べる。
-                else -> ((least shr (8 * (15 - index))) and 0xFF).toByte()
-            }
+    // addressFamily（リトルエンディアンの ushort）。
+    buffer.setShort(0L, AF_BTH.toShort())
+    // btAddr（リトルエンディアンの ulong）。
+    buffer.setLong(OFFSET_BT_ADDR, parseBluetoothAddress(mac))
+    // serviceClassId（GUID 16 バイト）。
+    buffer.write(OFFSET_SERVICE_CLASS_ID, guidBytes(serviceClassId), 0, GUID_SIZE)
+    // port は 0 のまま（RFCOMM はサービス UUID で解決する）。
+    return buffer
+}
+
+/** パケットを送り切る。`send` は部分書き込みがあり得るためループする。 */
+private fun sendPacket(socket: Long, packet: ByteArray) {
+    if (packet.isEmpty()) return
+
+    val buffer = Memory(packet.size.toLong())
+    buffer.write(0L, packet, 0, packet.size)
+
+    var offset = 0
+    while (offset < packet.size) {
+        val written = Winsock.api.send(
+            socket,
+            buffer.share(offset.toLong()),
+            packet.size - offset,
+            0,
+        )
+        if (written == SOCKET_ERROR) {
+            throw SoundcoreTransportException(
+                "送信に失敗しました (code=${Winsock.api.WSAGetLastError()})",
+            )
+        }
+        if (written <= 0) throw SoundcoreTransportException("送信できませんでした")
+        offset += written
+    }
+}
+
+/** 受信タイムアウトを設定する。失敗しても致命的ではないため戻り値は見ない。 */
+private fun applyReceiveTimeout(socket: Long, timeoutMillis: Long) {
+    val value = IntByReference(
+        timeoutMillis.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(),
+    )
+    Winsock.api.setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, value, Int.SIZE_BYTES)
+}
+
+/**
+ * `AA:BB:CC:DD:EE:FF` 形式の MAC を `SOCKADDR_BTH.btAddr` の値にする。
+ *
+ * 実機で検証したとおり、MAC の16進表記をそのまま整数として解釈する。
+ */
+private fun parseBluetoothAddress(mac: String): Long {
+    val cleaned = mac.replace(":", "").replace("-", "")
+    if (cleaned.length != MAC_HEX_LENGTH) {
+        throw SoundcoreTransportException("MAC アドレスの形式が不正です")
+    }
+    return try {
+        cleaned.toLong(16)
+    } catch (e: NumberFormatException) {
+        throw SoundcoreTransportException("MAC アドレスの形式が不正です", e)
+    }
+}
+
+/**
+ * ベンダー UUID を Win32 の `GUID` のバイト列にする。
+ *
+ * `GUID` は `Data1`(uint32) / `Data2`(uint16) / `Data3`(uint16) を
+ * **リトルエンディアン**で並べ、続けて `Data4`(8 バイト) をそのまま置く。
+ * UUID 文字列の16進をそのまま並べると `Data1` が逆順になり、
+ * Windows 側で別のサービスとして扱われる。
+ */
+private fun guidBytes(uuid: String): ByteArray {
+    val parsed = try {
+        UUID.fromString(uuid)
+    } catch (e: IllegalArgumentException) {
+        throw SoundcoreTransportException("ベンダー UUID の形式が不正です", e)
+    }
+    val most = parsed.mostSignificantBits
+    val least = parsed.leastSignificantBits
+
+    val data1 = (most shr 32).toInt()
+    val data2 = ((most shr 16) and 0xFFFF).toInt()
+    val data3 = (most and 0xFFFF).toInt()
+
+    return ByteArray(GUID_SIZE) { index ->
+        when (index) {
+            // Data1: リトルエンディアンの 4 バイト。
+            in 0..3 -> ((data1 shr (8 * index)) and 0xFF).toByte()
+            // Data2: リトルエンディアンの 2 バイト。
+            in 4..5 -> ((data2 shr (8 * (index - 4))) and 0xFF).toByte()
+            // Data3: リトルエンディアンの 2 バイト。
+            in 6..7 -> ((data3 shr (8 * (index - 6))) and 0xFF).toByte()
+            // Data4: 文字列の後半16桁をそのまま並べる。
+            else -> ((least shr (8 * (15 - index))) and 0xFF).toByte()
         }
     }
 }
