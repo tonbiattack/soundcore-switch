@@ -153,6 +153,25 @@ APK を直接開き、「提供元不明のアプリ」を許可すると以降�
 
 `desktop/build/compose/binaries/main/msi/` の MSI を実行する。
 
+## Windows の CLI
+
+画面を開かずに接続先を切り替えられる。スクリプト・生成 AI・ランチャーから呼ぶ。
+
+```powershell
+.\scripts\gradle.ps1 :desktop:cliJar
+
+.\scripts\soundcore-switch-cli.ps1 list
+.\scripts\soundcore-switch-cli.ps1 switch --target 2
+.\scripts\soundcore-switch-cli.ps1 status --json
+```
+
+- 接続先は**番号・MAC・名前の一部**で指定する
+- 保護設定・最新状態の確認・「取得不可と0件の区別」は画面と同じ
+- 画面と同時に操作した場合は、待たずに「実行中」（終了コード 75）で返る
+- `--dry-run` で送らずに確認できる
+
+使い方・JSON・終了コード・制約は [docs/CLI.md](docs/CLI.md) を参照。
+
 ## リリース
 
 GitHub Releases で署名済み APK と Windows MSI を配布する。
@@ -228,6 +247,7 @@ desktop/                       # Windows
 | [docs/MEASUREMENT.md](docs/MEASUREMENT.md) | 操作数・待ち時間・異常系テスト |
 | [docs/PROTECTION_AND_FAVORITES.md](docs/PROTECTION_AND_FAVORITES.md) | 接続先の保護とお気に入り |
 | [docs/QUICK_ACCESS.md](docs/QUICK_ACCESS.md) | クイック設定タイルとシステムトレイ |
+| [docs/CLI.md](docs/CLI.md) | Windows の CLI（接続先指定・JSON・終了コード・排他） |
 
 開発方針・ブランチ運用・守るべき原則は [AGENTS.md](AGENTS.md) にまとめています。
 
@@ -236,6 +256,7 @@ desktop/                       # Windows
 | スクリプト | 用途 |
 |---|---|
 | `scripts/gradle.ps1` | PATH の括弧問題を回避して Gradle を実行する |
+| `scripts/soundcore-switch-cli.ps1` | CLI（`desktop/build/cli/soundcore-switch-cli.jar`）を起動する |
 | `scripts/probe-soundcore.ps1` | プロトコルを直接叩いて接続先一覧と実状態を並べて確認する |
 | `scripts/generate-icon.ps1` | アプリアイコン（Android の PNG / Windows の ICO）を生成する |
 | `scripts/device-lease.ps1` | Device Warden のリースを取得し、heartbeat を自動で送る |

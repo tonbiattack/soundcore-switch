@@ -62,3 +62,32 @@ compose.desktop {
         }
     }
 }
+
+// CLI（Issue #57）用の単体 jar。
+//
+// 画面・トレイを使わず、`java -jar soundcore-switch-cli.jar ...` だけで動かせるように
+// 実行時依存をすべて同梱する。配布は README を参照。
+val cliJar by tasks.registering(Jar::class) {
+    group = "distribution"
+    description = "Builds a runnable jar for the command line interface."
+
+    archiveBaseName.set("soundcore-switch-cli")
+    archiveVersion.set("")
+    destinationDirectory.set(layout.buildDirectory.dir("cli"))
+
+    manifest {
+        attributes["Main-Class"] = "com.tonbiattack.soundcoreswitch.desktop.cli.CliKt"
+    }
+
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(sourceSets.main.get().output)
+    dependsOn(configurations.runtimeClasspath)
+    from({
+        configurations.runtimeClasspath.get()
+            .filter { it.name.endsWith(".jar") }
+            .map { zipTree(it) }
+    })
+    // 署名ファイルと module-info が混ざると jar が起動できない。
+    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+    exclude("META-INF/versions/9/module-info.class")
+}

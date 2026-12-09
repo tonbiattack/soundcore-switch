@@ -85,8 +85,7 @@ fun FailureReason.toMessage(): FailureMessage = when (this) {
             "接続先の端末で Bluetooth が有効か、省電力設定で切断されていないかを確認してください。",
     )
 
-    // 接続上限に達しているが、安全に切断できる端末が無い。
-    // 誤って必要な端末を切るより、切り替えを中止するほうが安全。
+    // 接続上限に達しているが、安全に切断できる端末が無い。    // 誤って必要な端末を切るより、切り替えを中止するほうが安全。
     is FailureReason.CannotFreeConnectionSlot -> when (val reason = this.reason) {
         is DisconnectBlockReason.AllProtected -> FailureMessage(
             title = "切り替えできません",
@@ -116,6 +115,13 @@ fun FailureReason.toMessage(): FailureMessage = when (this) {
                 "イヤホンの接続状態を確認してから、もう一度お試しください。",
         )
     }
+
+    // 別の操作が実行中。待たせず、二重実行による誤操作を防ぐ。
+    FailureReason.Busy -> FailureMessage(
+        title = "別の操作が実行中です",
+        detail = "このイヤホンは他の操作（画面・コマンド）が使用中です。" +
+            "終わってから、もう一度お試しください。",
+    )
 
     FailureReason.Unknown -> FailureMessage(
         title = "処理できませんでした",

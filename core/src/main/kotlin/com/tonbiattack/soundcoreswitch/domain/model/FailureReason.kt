@@ -51,6 +51,15 @@ sealed interface FailureReason {
     data object TargetNotFound : FailureReason
 
     /**
+     * 別の操作（画面・CLI・他のウィンドウ）が実行中で、排他制御により実行できなかった。
+     *
+     * イヤホンとは1本の RFCOMM 接続を共有するため、同時に2つの操作を走らせると
+     * 応答が混ざり、誤った切断対象を選ぶ恐れがある。待つのではなく、
+     * 「今は実行できない」ことを明示して呼び出し側に再試行を委ねる。
+     */
+    data object Busy : FailureReason
+
+    /**
      * 接続上限に達しているが、切断してよい端末が無い。
      *
      * 保護設定や操作元の特定失敗により、安全に切断できない状態。

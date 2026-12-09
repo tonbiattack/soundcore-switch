@@ -37,6 +37,7 @@ Soundcore Switch の設計・調査・検証の記録。
 | [RELEASE.md](./RELEASE.md) | 署名・バージョン・配布手順 | リリースするとき |
 | [LEGAL_REVIEW.md](./LEGAL_REVIEW.md) | 規約・商標・ライセンスの確認状況 | 公開を判断するとき |
 | [QUICK_ACCESS.md](./QUICK_ACCESS.md) | クイック設定タイルとシステムトレイ | 常駐機能を変えるとき |
+| [CLI.md](./CLI.md) | Windows の CLI（接続先指定・JSON・終了コード・排他） | CLI を変えるとき |
 | [DEVICE_WARDEN.md](./DEVICE_WARDEN.md) | 実機のリース運用（heartbeat の落とし穴） | 実機運用を変えるとき |
 
 ## コードとの対応
