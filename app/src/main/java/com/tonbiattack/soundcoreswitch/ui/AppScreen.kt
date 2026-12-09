@@ -855,7 +855,7 @@ private fun SwitchResultBar(
                         if (millis > 0) {
                             append("（")
                             append("%.1f".format(java.util.Locale.ROOT, millis / 1000.0))
-                            append("秒）")
+                            append("秒・維持確認済み）")
                         }
                     }
                 },
@@ -931,6 +931,7 @@ private fun SupportLevel.shortLabel(): String? = when (this) {
     SupportLevel.UNSUPPORTED -> "未対応"
     SupportLevel.UNKNOWN -> "未検証"
 }
+
 
 
 

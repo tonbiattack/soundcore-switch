@@ -62,11 +62,17 @@ class SoundcoreMultipointAdapter(
      * 1回の確認で諦めると、実際には切れているのに「切断できなかった」と
      * 誤判定して切り替えが不安定になる。
      */
-    private val disconnectRetryIntervalMillis: Long = 1_000,
-    /** 接続コマンド送信後、最初に状態を確認するまでの待ち時間。 */
-    private val confirmInitialDelayMillis: Long = 1_500,
+    private val disconnectRetryIntervalMillis: Long = 400,
+    /**
+     * 接続コマンド送信後、最初に状態を確認するまでの待ち時間。
+     *
+     * 実機では接続の反映に数百ミリ秒かかる程度で、1.5 秒待つと体感が遅くなる。
+     * 短く待って何度も状態を取り直す方が、成功時は速く、失敗時も同じ時間で判定できる
+     * （Issue #53）。
+     */
+    private val confirmInitialDelayMillis: Long = 200,
     /** 確認が取れないときに再試行する間隔。 */
-    private val confirmRetryIntervalMillis: Long = 1_500,
+    private val confirmRetryIntervalMillis: Long = 250,
     /**
      * 切り替え成立後、次のコマンドを受け付けるまで待つ時間。
      *
@@ -302,8 +308,11 @@ class SoundcoreMultipointAdapter(
             logger("接続コマンド送信 target=${LogRedaction.deviceId(wanted.mac)}")
 
             // 状態を再取得して、実際に接続中になったことを確認する。
-            // イヤホンが接続を確立するまで時間がかかるため、反映されるまで数回試す。
+            // イヤホンが接続を確立するまで時間がかかるため、反映されるまで繰り返し確認する。
             // 1回だけだと、まだ反映されていない瞬間を見て「失敗」と誤判定する。
+            //
+            // 固定の長い待機ではなく、短い間隔で状態を取り直す（Issue #53）。
+            // 接続は多くの場合1回目の確認で成立しており、長い初期待機は待つだけになる。
             var confirmed: RawDevice? = null
             var lastList: List<RawDevice>? = null
             val confirmStartedAt = System.nanoTime()
@@ -399,14 +408,10 @@ class SoundcoreMultipointAdapter(
         modelCode: String,
         block: suspend (CommandChannel) -> T,
     ): T {
-        val session = try {
-            transport.openSession(mac, modelCode)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger("セッションを開けないため1コマンド1接続で続行: ${LogRedaction.error(e)}")
-            null
-        }
+        // 接続そのものに失敗したら、1コマンド1接続でも同じように失敗する。
+        // ここで例外を握りつぶして fallback すると、失敗までの待ち時間が
+        // 2 倍になるだけなので、そのまま呼び出し元へ返す（Issue #53）。
+        val session = transport.openSession(mac, modelCode)
         if (session == null) {
             logger("1コマンド1接続で実行する")
             return block(directChannel(mac, modelCode))
@@ -574,19 +579,20 @@ class SoundcoreMultipointAdapter(
          * イヤホンが接続を確立するまで数秒かかるため、1回の確認では
          * 反映前の状態を見て「失敗」と誤判定し得る。
          *
-         * 待ち時間は 1.5 秒 + 1.5 秒 × 5 = 最大 9 秒。
-         * 実機（Space A40）では接続の反映に 5 秒近くかかることがあり、
-         * 4回では足りずに失敗と誤判定していた。
+         * 0.2 秒後に1回目、以降 0.25 秒間隔で最大 24 回（約 6 秒）。
+         * 実機（Space A40）では接続の反映に 5 秒近くかかることがあるため、
+         * 打ち切りまでの長さは従来（最大 9 秒）より短くしつつ、失敗と誤判定
+         * しない範囲に収めている（Issue #53）。
          */
-        const val CONFIRM_ATTEMPTS = 6
+        const val CONFIRM_ATTEMPTS = 24
 
         /**
          * 切断を確認する回数。
          *
          * 切断の反映には時間がかかる。1回で諦めると誤判定するため複数回見る。
-         * 待ち時間は 1.5 秒 + 1.0 秒 × 3 = 最大 4.5 秒。
+         * 1.5 秒後に1回目、以降 0.4 秒間隔で最大 10 回（約 5 秒）。
          */
-        const val DISCONNECT_CONFIRM_ATTEMPTS = 4
+        const val DISCONNECT_CONFIRM_ATTEMPTS = 10
 
         /**
          * 一覧の取得が連続で失敗したら「通信が途切れた」と判断する回数。
@@ -627,6 +633,9 @@ internal fun guessKind(name: String): TargetKind {
         else -> TargetKind.UNKNOWN
     }
 }
+
+
+
 
 
 
