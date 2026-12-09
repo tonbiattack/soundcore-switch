@@ -10,6 +10,8 @@ import com.tonbiattack.soundcoreswitch.domain.model.FailureReason
 import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
+import com.tonbiattack.soundcoreswitch.domain.model.SwitchPreset
+import com.tonbiattack.soundcoreswitch.domain.model.SwitchPresetCodec
 import com.tonbiattack.soundcoreswitch.domain.model.TargetListResult
 import com.tonbiattack.soundcoreswitch.domain.repository.ProtectionCache
 import com.tonbiattack.soundcoreswitch.domain.repository.SettingsRepository
@@ -18,6 +20,7 @@ import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
 import com.tonbiattack.soundcoreswitch.presentation.AppViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import javax.swing.SwingUtilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -148,6 +151,21 @@ class DesktopContainer {
      *
      * @param scope 画面のライフサイクルに紐づくスコープ。呼び出し側が管理する。
      */
+    /**
+     * ホットキーの登録（Issue #55）。
+     *
+     * `RegisterHotKey` は専用スレッドでメッセージループを回す必要があるため、
+     * [GlobalHotkeyManager] がそのスレッドを持つ。登録し直しは画面を止めないよう
+     * 別スレッドで行い、結果だけを画面へ返す。
+     */
+    private val hotkeys: GlobalHotkeyManager = GlobalHotkeyManager { presetKey ->
+        SwingUtilities.invokeLater { model?.runPreset(presetKey) }
+    }
+
+    /** ホットキーの通知先。組み立て中は null。 */
+    @Volatile
+    private var model: AppViewModel? = null
+
     fun createViewModel(scope: CoroutineScope): AppViewModel = AppViewModel(
         scanner = scanner,
         targetRepository = targetRepository,
@@ -161,7 +179,13 @@ class DesktopContainer {
         // 操作元の判定に使う。MAC が取れない環境では名前で照合する（Issue #48）。
         localDeviceId = { WindowsBluetoothRadio.localAddress() },
         localDeviceName = { WindowsBluetoothRadio.localName() },
-    )
+        onPresetsChanged = { presets ->
+            Thread({
+                val issues = hotkeys.apply(presets)
+                SwingUtilities.invokeLater { model?.reportPresetIssues(issues) }
+            }, "hotkey-apply").apply { isDaemon = true }.start()
+        },
+    ).also { model = it }
 
     /**
      * 保持しているリソースを解放する。
@@ -170,7 +194,8 @@ class DesktopContainer {
      * ここで明示的に閉じるものは無い。将来リソースを持つ実装を足したらここで解放する。
      */
     fun close() {
-        // 現時点で解放が必要なリソースは無い。
+        model = null
+        runCatching { hotkeys.close() }
     }
 }
 
@@ -413,6 +438,30 @@ private class PropertiesSettingsRepository(
             }
         }
 
+    override suspend fun switchPresets(): List<SwitchPreset> = withContext(Dispatchers.IO) {
+        try {
+            val properties = loadProperties(file)
+            SwitchPresetCodec.decode(properties?.getProperty(KEY_SWITCH_PRESETS))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    override suspend fun setSwitchPresets(presets: List<SwitchPreset>): Unit =
+        withContext(Dispatchers.IO) {
+            try {
+                val properties = loadProperties(file) ?: Properties()
+                properties.setProperty(KEY_SWITCH_PRESETS, SwitchPresetCodec.encode(presets))
+                storeProperties(file, properties)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 保存失敗でアプリを止めない。
+            }
+        }
+
     private companion object {
         const val KEY_LAST_SELECTED_ADDRESS = "last_selected_address"
 
@@ -424,6 +473,9 @@ private class PropertiesSettingsRepository(
 
         /** 優先順位（先頭が最優先）。MAC をカンマ区切りで保存する。 */
         const val KEY_PRIORITY = "connection_priority"
+
+        /** ホットキーに割り当てたプリセット（タブ区切り・行区切り）。 */
+        const val KEY_SWITCH_PRESETS = "switch_presets"
 
         const val KEY_AUTO_SWITCH_ENABLED = "auto_switch_enabled"
         const val KEY_AUTO_SWITCH_UNKNOWN_AUDIO = "auto_switch_unknown_audio"
@@ -474,4 +526,8 @@ private fun storeProperties(file: File, properties: Properties) {
         temporary.delete()
     }
 }
+
+
+
+
 

@@ -8,6 +8,8 @@ import com.tonbiattack.soundcoreswitch.domain.model.AudioActivity
 import com.tonbiattack.soundcoreswitch.domain.model.AudioActivityMonitor
 import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
+import com.tonbiattack.soundcoreswitch.domain.model.Hotkey
+import com.tonbiattack.soundcoreswitch.domain.model.SwitchPreset
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionStatus
 import com.tonbiattack.soundcoreswitch.domain.model.EarbudsDevice
 import com.tonbiattack.soundcoreswitch.domain.model.MacAddress
@@ -108,6 +110,13 @@ class AppViewModel(
     private val manualOverrideMillis: Long = 10 * 60_000,
     /** イヤホンが同時に接続できる台数。 */
     private val maxConnections: Int = 2,
+    /**
+     * プリセットが変わったときの通知。
+     *
+     * ホットキーの登録はプラットフォーム依存なので、ここでは通知だけ行う。
+     * 登録に失敗したキーは [reportPresetIssues] で画面へ返す。
+     */
+    private val onPresetsChanged: ((List<SwitchPreset>) -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -173,12 +182,14 @@ class AppViewModel(
             .getOrDefault(ConnectionPriority())
         val autoSwitch = runCatching { settings.autoSwitchSettings() }
             .getOrDefault(AutoSwitchSettings())
+        val presets = runCatching { settings.switchPresets() }.getOrDefault(emptyList())
         _state.update {
             it.copy(
                 favoriteTargetIds = favorites,
                 protectedTargetIds = protection.protectedTargetIds,
                 priority = priority,
                 autoSwitch = autoSwitch,
+                presets = presets,
                 autoSwitchStatus = if (autoSwitch.enabled) {
                     AutoSwitchStatus.Idle
                 } else {
@@ -188,6 +199,8 @@ class AppViewModel(
         }
         // アダプタが参照するキャッシュを復元した内容に合わせる。
         protectionCache?.update(protection)
+        // ホットキーの登録はプラットフォーム側の仕事なので、復元した内容を通知する。
+        onPresetsChanged?.invoke(presets)
     }
 
     /**
@@ -680,6 +693,65 @@ class AppViewModel(
     }
 
     /**
+     * ショートカット（プリセット）を登録・更新する。
+     *
+     * 同じイヤホン×接続先の組み合わせは1つにまとめる。
+     * キーが他のプリセットと衝突した場合は [reportPresetIssues] で知らせる。
+     */
+    fun setPreset(targetId: String, targetName: String, hotkey: Hotkey?) {
+        val device = _state.value.selectedDevice ?: return
+        val preset = SwitchPreset(device.address, device.displayName, targetId, targetName, hotkey)
+        val next = _state.value.presets.filterNot { it.key.equals(preset.key, ignoreCase = true) } + preset
+        updatePresets(next)
+    }
+
+    /** ショートカットのキーを付け替える。null で解除。 */
+    fun setPresetHotkey(key: String, hotkey: Hotkey?) {
+        val next = _state.value.presets.map { if (it.key == key) it.copy(hotkey = hotkey) else it }
+        updatePresets(next)
+    }
+
+    /** ショートカットを削除する。 */
+    fun removePreset(key: String) {
+        updatePresets(_state.value.presets.filterNot { it.key == key })
+    }
+
+    /** ホットキー登録の結果（キー→理由）を画面へ反映する。 */
+    fun reportPresetIssues(issues: Map<String, String>) {
+        _state.update { it.copy(presetIssues = issues) }
+    }
+
+    /** ショートカットから切り替える。イヤホンが未接続なら一覧の取り直しから行う。 */
+    fun runPreset(key: String) {
+        val preset = _state.value.presets.firstOrNull { it.key == key } ?: return
+        val device = _state.value.devices.firstOrNull {
+            it.address.equals(preset.earbudsAddress, ignoreCase = true)
+        } ?: return
+        if (_state.value.selectedDevice?.address != device.address) {
+            selectDevice(device)
+        }
+        scope.launch {
+            val latest = runCatching { targetRepository.fetch(device) }.getOrNull()
+            val target = (latest as? TargetListResult.Available)
+                ?.targets
+                ?.firstOrNull { it.id.equals(preset.targetId, ignoreCase = true) }
+            if (target == null) {
+                _state.update {
+                    it.copy(switch = SwitchUiState.Failed(preset.targetName, FailureReason.TargetNotFound))
+                }
+                return@launch
+            }
+            switchTo(target)
+        }
+    }
+
+    private fun updatePresets(next: List<SwitchPreset>) {
+        _state.update { it.copy(presets = next, presetIssues = emptyMap()) }
+        onPresetsChanged?.invoke(next)
+        scope.launch { runCatching { settings.setSwitchPresets(next) } }
+    }
+
+    /**
      * 選択を決める。
      *
      * 優先順位:
@@ -730,6 +802,9 @@ private fun BluetoothAvailability.toFailureReason(): FailureReason = when (this)
     // 呼び出し側で Ready は除外している。網羅性のための既定値。
     BluetoothAvailability.Ready -> FailureReason.Unknown
 }
+
+
+
 
 
 

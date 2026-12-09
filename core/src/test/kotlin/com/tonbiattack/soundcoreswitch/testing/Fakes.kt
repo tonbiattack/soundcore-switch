@@ -13,6 +13,7 @@ import com.tonbiattack.soundcoreswitch.domain.model.MultipointTarget
 import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
 import com.tonbiattack.soundcoreswitch.domain.model.ConnectionPriority
 import com.tonbiattack.soundcoreswitch.domain.model.ProtectionSettings
+import com.tonbiattack.soundcoreswitch.domain.model.SwitchPreset
 import com.tonbiattack.soundcoreswitch.domain.model.SupportLevel
 import com.tonbiattack.soundcoreswitch.domain.model.SwitchResult
 import com.tonbiattack.soundcoreswitch.domain.model.TargetListResult
@@ -112,6 +113,7 @@ class InMemorySettings(
     private var protection: ProtectionSettings = ProtectionSettings(),
     private var priority: ConnectionPriority = ConnectionPriority(),
     private var autoSwitch: AutoSwitchSettings = AutoSwitchSettings(),
+    private var presets: List<SwitchPreset> = emptyList(),
 ) : SettingsRepository {
     override suspend fun lastSelectedAddress(): String? = address
 
@@ -141,6 +143,12 @@ class InMemorySettings(
 
     override suspend fun setAutoSwitchSettings(settings: AutoSwitchSettings) {
         autoSwitch = settings
+    }
+
+    override suspend fun switchPresets(): List<SwitchPreset> = presets
+
+    override suspend fun setSwitchPresets(presets: List<SwitchPreset>) {
+        this.presets = presets
     }
 }
 
@@ -193,5 +201,7 @@ fun target(
     status = status,
     isThisDevice = isThisDevice,
 )
+
+
 
 

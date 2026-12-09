@@ -48,6 +48,22 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import com.tonbiattack.soundcoreswitch.domain.model.Hotkey
+import com.tonbiattack.soundcoreswitch.domain.model.SwitchPreset
 import com.tonbiattack.soundcoreswitch.desktop.platform.DesktopContainer
 import com.tonbiattack.soundcoreswitch.domain.adapter.BluetoothAvailability
 import com.tonbiattack.soundcoreswitch.domain.model.AutoSwitchSettings
@@ -158,6 +174,15 @@ fun DesktopApp(
                     onMovePriority = viewModel::movePriority,
                     onSetAutoSwitchEnabled = viewModel::setAutoSwitchEnabled,
                     onSetAutoPaused = viewModel::setAutoPaused,
+                )
+
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(12.dp))
+                HotkeySection(
+                    state = state,
+                    onAdd = viewModel::setPreset,
+                    onRemove = viewModel::removePreset,
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -942,11 +967,139 @@ private fun SupportLevel.shortLabel(): String? = when (this) {
     SupportLevel.UNKNOWN -> "未検証"
 }
 
+/**
+ * ホットキーの設定（Issue #55）。
+ *
+ * 接続先を選び、キーを押して登録する。登録したキーはウィンドウを閉じても効く
+ * （[com.tonbiattack.soundcoreswitch.desktop.platform.GlobalHotkeyManager]）。
+ * 他のアプリと衝突した場合は、その行に理由を出す。
+ */
+@Composable
+private fun HotkeySection(
+    state: AppUiState,
+    onAdd: (targetId: String, targetName: String, hotkey: Hotkey?) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    val targets = (state.targets as? TargetsUiState.Ready)?.snapshot?.targets.orEmpty()
+    var menuOpen by remember { mutableStateOf(false) }
+    var targetId by remember { mutableStateOf<String?>(null) }
+    var targetName by remember { mutableStateOf("") }
+    var captured by remember { mutableStateOf<Hotkey?>(null) }
+    var capturing by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
 
+    LaunchedEffect(capturing) {
+        if (capturing) focusRequester.requestFocus()
+    }
 
+    Text(text = "ホットキー", style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    Text(
+        text = "登録したキーで接続先を切り替えます。ウィンドウを閉じても有効です。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(8.dp))
 
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1.2f)) {
+            TextButton(onClick = { menuOpen = true }, enabled = targets.isNotEmpty()) {
+                Text(targetName.ifBlank { "接続先を選択" })
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                targets.forEach { target ->
+                    DropdownMenuItem(
+                        text = { Text(target.displayName) },
+                        onClick = {
+                            targetId = target.id
+                            targetName = target.displayName
+                            menuOpen = false
+                        },
+                    )
+                }
+            }
+        }
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(focusRequester)
+                .onFocusChanged { capturing = it.isFocused }
+                .focusable()
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (event.key == Key.Escape) return@onPreviewKeyEvent false
+                    val hotkey = HotkeyMapping.fromEvent(event) ?: return@onPreviewKeyEvent false
+                    captured = hotkey
+                    true
+                }
+                .clip(RoundedCornerShape(4.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
+                .clickable { focusRequester.requestFocus() }
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = captured?.label ?: if (capturing) "キーを押してください" else "クリックしてキーを押す",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (captured == null) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+        }
 
+        TextButton(
+            onClick = {
+                val id = targetId ?: return@TextButton
+                onAdd(id, targetName, captured)
+                captured = null
+            },
+            enabled = targetId != null && captured != null,
+        ) {
+            Text("追加")
+        }
+    }
+
+    if (state.presets.isEmpty()) {
+        Text(
+            text = "まだ登録がありません。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        return
+    }
+
+    state.presets.forEach { preset ->
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "${preset.hotkey?.label ?: "未設定"}  ${preset.targetName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                preset.hotkeyUseHint(state)?.let { Text(text = it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                state.presetIssues[preset.key]?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            TextButton(onClick = { onRemove(preset.key) }) { Text("削除") }
+        }
+    }
+}
+
+/** プリセットの説明（どのイヤホンのものか、いま接続中か）。 */
+private fun SwitchPreset.hotkeyUseHint(state: AppUiState): String? {
+    if (state.selectedDevice?.address?.equals(earbudsAddress, ignoreCase = true) == true) return null
+    return "${earbudsName} 用"
+}
 
 
 
