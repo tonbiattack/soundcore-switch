@@ -61,6 +61,12 @@ class FakeMultipointAdapter(
     ),
     var targetsAfterSwitch: TargetListResult? = null,
     var throwOnSwitch: Boolean = false,
+    /** [disconnect] の戻り値。切断の確認結果を差し替える。 */
+    var disconnectResult: SwitchResult = SwitchResult.Confirmed(
+        MultipointTarget(id = "t1", displayName = "PC"),
+    ),
+    /** 切断後に再取得したときの一覧。null なら [targets] を使う。 */
+    var targetsAfterDisconnect: TargetListResult? = null,
     /**
      * 保護設定の供給元。
      *
@@ -79,13 +85,19 @@ class FakeMultipointAdapter(
 
     override suspend fun readTargets(device: EarbudsDevice): TargetListResult {
         readCalls++
-        // 切り替え後の再取得では、指定があればそちらを返す。
+        // 切り替え後・切断後の再取得では、指定があればそちらを返す。
+        if (disconnectCalls > 0) {
+            targetsAfterDisconnect?.let { return it }
+        }
         val after = targetsAfterSwitch
         if (switchCalls > 0 && after != null) return after
         return targets
     }
 
     var lastDisconnectCandidateId: String? = null
+
+    var disconnectCalls: Int = 0
+        private set
 
     override suspend fun switchTo(
         device: EarbudsDevice,
@@ -97,6 +109,17 @@ class FakeMultipointAdapter(
         if (throwOnSwitch) error("boom")
         return switchResult
     }
+
+    override suspend fun disconnect(
+        device: EarbudsDevice,
+        targetId: String,
+    ): SwitchResult {
+        disconnectCalls++
+        lastDisconnectTargetId = targetId
+        return disconnectResult
+    }
+
+    var lastDisconnectTargetId: String? = null
 }
 
 /** 機種 ID でアダプタを引く。未登録なら null。 */

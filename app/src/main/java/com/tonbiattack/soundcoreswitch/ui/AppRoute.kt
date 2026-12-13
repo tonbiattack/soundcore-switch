@@ -66,7 +66,7 @@ fun AppRoute(viewModel: AppViewModel, initialTargetId: String? = null) {
     AppScreen(
         state = state,
         onSelectDevice = viewModel::selectDevice,
-        onSwitch = viewModel::switchTo,
+        onSetConnected = viewModel::setTargetConnected,
         onRefresh = viewModel::refresh,
         onRequestPermission = {
             val permissions = requiredPermissions()

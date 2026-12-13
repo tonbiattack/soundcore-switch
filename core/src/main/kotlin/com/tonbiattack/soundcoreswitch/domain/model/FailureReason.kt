@@ -47,6 +47,12 @@ sealed interface FailureReason {
      */
     data object SwitchNotRetained : FailureReason
 
+    /**
+     * 切断要求は送れたが、一覧を再取得して切断されたことを確認できなかった。
+     * 要求を送れただけでは成功ではない（仕様書 F-04）。
+     */
+    data object DisconnectUnconfirmed : FailureReason
+
     /** 指定した接続先がイヤホン側に存在しない。 */
     data object TargetNotFound : FailureReason
 

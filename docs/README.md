@@ -29,6 +29,7 @@ Soundcore Switch の設計・調査・検証の記録。
 | [MEASUREMENT.md](./MEASUREMENT.md) | 計測値・異常系テスト・ログの安全性 | 計測したとき |
 | [PROTECTION_AND_FAVORITES.md](./PROTECTION_AND_FAVORITES.md) | 接続先の保護とお気に入り（誤切断の防止） | 保護・お気に入りを変えるとき |
 | [AUTO_SWITCH.md](./AUTO_SWITCH.md) | 接続先の優先順位と自動切り替え（安全側の条件・ループ防止） | 自動制御を変えるとき |
+| [CONNECT_DISCONNECT.md](./CONNECT_DISCONNECT.md) | 接続先ごとの接続・切断（チェック操作と確認の考え方） | 行の操作を変えるとき |
 | [HOTKEYS.md](./HOTKEYS.md) | グローバルホットキー（Windows のみ） | ショートカットを変えるとき |
 | [FRESHNESS_INVESTIGATION.md](./FRESHNESS_INVESTIGATION.md) | 「最新が反映されない」不具合の調査記録 | 状態更新の経路を変えるとき |
 | [SWITCH_STABILITY.md](./SWITCH_STABILITY.md) | 切り替えが不安定な問題の調査記録 | 待ち時間・再試行を変えるとき |

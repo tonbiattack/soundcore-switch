@@ -85,6 +85,12 @@ fun FailureReason.toMessage(): FailureMessage = when (this) {
             "接続先の端末で Bluetooth が有効か、省電力設定で切断されていないかを確認してください。",
     )
 
+    FailureReason.DisconnectUnconfirmed -> FailureMessage(
+        title = "切断を確認できませんでした",
+        detail = "切断の指示は送りましたが、実際に切断されたことを確認できませんでした。" +
+            "一覧を取得し直して状態を確かめてください。",
+    )
+
     // 接続上限に達しているが、安全に切断できる端末が無い。    // 誤って必要な端末を切るより、切り替えを中止するほうが安全。
     is FailureReason.CannotFreeConnectionSlot -> when (val reason = this.reason) {
         is DisconnectBlockReason.AllProtected -> FailureMessage(
