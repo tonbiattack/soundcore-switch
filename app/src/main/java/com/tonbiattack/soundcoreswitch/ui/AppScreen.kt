@@ -1,6 +1,7 @@
 package com.tonbiattack.soundcoreswitch.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +43,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -96,24 +104,33 @@ fun AppScreen(
     onSetAutoPaused: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Scaffold(modifier = modifier) { innerPadding ->
+    Scaffold(
+        modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(20.dp))
             Text(
                 text = "Soundcore Switch",
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.headlineMedium,
             )
-            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "マルチポイント接続先の確認と切り替え",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
 
             // 更新中は控えめなバーだけ出す。全画面ローディングは体感速度を損なう。
             if (state.isRefreshing) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
             }
 
             BluetoothBanner(
@@ -121,6 +138,7 @@ fun AppScreen(
                 onRequestPermission = onRequestPermission,
             )
 
+            SectionLabel("イヤホン")
             DeviceSelector(
                 devices = state.devices,
                 selected = state.selectedDevice,
@@ -128,29 +146,16 @@ fun AppScreen(
                 onRefresh = onRefresh,
             )
 
-            AutoSwitchPanel(
-                state = state,
-                onSetEnabled = onSetAutoSwitchEnabled,
-                onSetPaused = onSetAutoPaused,
-            )
+            Spacer(Modifier.height(20.dp))
+            SectionLabel("接続先")
 
-            // 切り替え結果は一覧より上に出す。一覧の下に置くと、LazyColumn が
-            // 高さを占有して画面外に押し出され、結果が見えなくなる。
+            // 切り替え結果は一覧より上に出す。一覧の下に置くと、
+            // 画面外に押し出されて結果が見えなくなる。
             SwitchResultBar(
                 switch = state.switch,
                 bluetooth = state.bluetooth,
                 onDismiss = onDismissSwitchResult,
             )
-
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                text = "接続先",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Spacer(Modifier.height(8.dp))
 
             TargetsSection(
                 state = state,
@@ -160,6 +165,14 @@ fun AppScreen(
                 onToggleProtection = onToggleProtection,
                 onMovePriority = onMovePriority,
             )
+
+            Spacer(Modifier.height(20.dp))
+            AutoSwitchPanel(
+                state = state,
+                onSetEnabled = onSetAutoSwitchEnabled,
+                onSetPaused = onSetAutoPaused,
+            )
+            Spacer(Modifier.height(28.dp))
         }
     }
 }
@@ -177,23 +190,24 @@ private fun AutoSwitchPanel(
     onSetPaused: (Boolean) -> Unit,
 ) {
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            containerColor = MaterialTheme.colorScheme.surface,
         ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "自動切り替え",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleLarge,
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = state.autoSwitchStatus.describe(),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -201,17 +215,18 @@ private fun AutoSwitchPanel(
                     checked = state.autoSwitch.enabled,
                     onCheckedChange = onSetEnabled,
                 )
-                if (state.autoSwitch.enabled) {
-                    TextButton(onClick = { onSetPaused(!state.isAutoPaused) }) {
-                        Text(if (state.isAutoPaused) "再開" else "一時停止")
-                    }
+            }
+            if (state.autoSwitch.enabled) {
+                TextButton(onClick = { onSetPaused(!state.isAutoPaused) }) {
+                    Text(if (state.isAutoPaused) "再開" else "一時停止")
                 }
             }
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = "接続先の ↑↓ で優先順位を並べ替えます（上ほど優先）。" +
                     "優先する端末が未接続で、接続に空きが無いときは、" +
                     "優先順位の低い端末を切断して切り替えます。",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -363,7 +378,7 @@ private fun DeviceSelector(
                 text = {
                     Column {
                         Text(
-                            text = device.displayName,
+                            text = device.shortName(),
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         Text(
@@ -397,11 +412,7 @@ private fun DeviceRow(
     /** 行の右端に置く要素。展開できることを示す矢印など。 */
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
+    val containerColor = MaterialTheme.colorScheme.surface
 
     Surface(
         modifier = Modifier
@@ -409,31 +420,32 @@ private fun DeviceRow(
             .semantics {
                 contentDescription = "${device.displayName} ${device.connection.label()}"
             },
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(24.dp),
         color = containerColor,
         onClick = { onSelect(device) },
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StatusDot(
                 status = device.connection,
                 contentDescription = device.connection.label(),
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 // 名前は省略せず折り返す。長い機種名でも最後まで読めるようにする。
                 Text(
-                    text = device.displayName,
-                    style = MaterialTheme.typography.titleMedium,
+                    text = device.shortName(),
+                    style = MaterialTheme.typography.titleLarge,
                 )
+                Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = device.connection.label(),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     val note = device.supportLevel.shortLabel()
@@ -446,13 +458,6 @@ private fun DeviceRow(
             if (trailing != null) {
                 Spacer(Modifier.width(8.dp))
                 trailing()
-            } else if (selected) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "選択中",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
             }
         }
     }
@@ -568,11 +573,13 @@ private fun TargetList(
         Spacer(Modifier.height(8.dp))
     }
 
-    LazyColumn(
+    // 画面全体が縦スクロールするため、ここでは LazyColumn を使わない。
+    // 入れ子のスクロールは高さの制約が壊れてしまう。
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(snapshot.targets, key = { it.id }) { target ->
+        snapshot.targets.forEach { target ->
             TargetRow(
                 target = target,
                 enabled = canSwitch,
@@ -587,14 +594,12 @@ private fun TargetList(
                 onMovePriority = onMovePriority,
             )
         }
-        item {
-            Spacer(Modifier.height(4.dp))
-            LastUpdated(
-                snapshot = snapshot,
-                onRefresh = onRefresh,
-                disabledReason = disabledReason(canSwitch, selectedDevice),
-            )
-        }
+        Spacer(Modifier.height(2.dp))
+        LastUpdated(
+            snapshot = snapshot,
+            onRefresh = onRefresh,
+            disabledReason = disabledReason(canSwitch, selectedDevice),
+        )
     }
 }
 
@@ -619,20 +624,18 @@ private fun TargetRow(
             .semantics {
                 contentDescription = "${target.displayName} ${target.status.label()}"
             },
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isConnected) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            },
+            containerColor = MaterialTheme.colorScheme.surface,
         ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         onClick = { if (enabled && !inFlight) onSwitch(target) },
         enabled = enabled && !inFlight,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StatusDot(
@@ -663,8 +666,12 @@ private fun TargetRow(
                 }
                 Text(
                     text = target.status.label(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isConnected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
             if (inFlight) {
@@ -699,17 +706,73 @@ private fun TargetRow(
                     label = if (isFavorite) "★" else "☆",
                     onClick = { onToggleFavorite(target.id) },
                 )
-                IconToggle(
-                    checked = isProtected,
+                LockToggle(
+                    locked = isProtected,
                     contentDescription = if (isProtected) {
                         "${target.displayName} の保護を解除"
                     } else {
                         "${target.displayName} を保護（自動切断しない）"
                     },
-                    label = if (isProtected) "🔒" else "🔓",
                     onClick = { onToggleProtection(target.id) },
                 )
             }
+        }
+    }
+}
+
+/**
+ * 保護の切り替え。
+ *
+ * 絵文字（🔒/🔓）は端末のフォントによって同じ鍵に見えることがあるため、
+ * 図形で描き分ける。
+ */
+@Composable
+private fun LockToggle(
+    locked: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val color = if (locked) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val holeColor = MaterialTheme.colorScheme.surface
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(48.dp)
+            .semantics { this.contentDescription = contentDescription },
+    ) {
+        Canvas(Modifier.size(22.dp)) {
+            val w = size.width
+            val h = size.height
+            val bodyTop = h * 0.44f
+            // 本体
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(w * 0.16f, bodyTop),
+                size = Size(w * 0.68f, h * 0.48f),
+                cornerRadius = CornerRadius(w * 0.12f),
+            )
+            // 鍵穴
+            drawCircle(
+                color = holeColor,
+                radius = w * 0.07f,
+                center = Offset(w * 0.5f, bodyTop + h * 0.2f),
+            )
+            // シャックル。閉じているときは本体にまたがり、
+            // 開いているときは右にずらして浮かせる。
+            val shift = if (locked) 0f else w * 0.16f
+            drawArc(
+                color = color,
+                startAngle = if (locked) 180f else 200f,
+                sweepAngle = if (locked) 180f else 140f,
+                useCenter = false,
+                topLeft = Offset(w * 0.28f + shift, h * 0.14f),
+                size = Size(w * 0.44f, h * 0.42f),
+                style = Stroke(width = w * 0.09f, cap = StrokeCap.Round),
+            )
         }
     }
 }
@@ -745,17 +808,28 @@ private fun IconToggle(
     }
 }
 
+/** セクションの見出し。純正アプリと同じく、太字の短いラベルで区切る。 */
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleLarge,
+        modifier = Modifier.padding(bottom = 10.dp),
+    )
+}
+
 /** 小さなラベル。 */
 @Composable
 private fun Badge(text: String) {
     Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
     }
 }
@@ -797,22 +871,36 @@ private fun LastUpdated(
         }
     }
 
-    Column(Modifier.fillMaxWidth()) {
-        val elapsed = ((now - snapshot.observedAt) / 1000).coerceAtLeast(0)
-        Text(
-            text = "最終更新: ${elapsed}秒前",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (disabledReason != null) {
-            Spacer(Modifier.height(4.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            val elapsed = ((now - snapshot.observedAt) / 1000).coerceAtLeast(0)
             Text(
-                text = disabledReason,
-                style = MaterialTheme.typography.labelSmall,
+                text = "最終更新: ${elapsed}秒前",
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (disabledReason != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = disabledReason,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        TextButton(onClick = onRefresh) { Text("更新") }
+        Button(
+            onClick = onRefresh,
+            shape = RoundedCornerShape(999.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                horizontal = 20.dp,
+                vertical = 10.dp,
+            ),
+        ) {
+            Text("最新の状態を取得")
+        }
     }
 }
 
@@ -918,6 +1006,11 @@ private fun disabledReason(canSwitch: Boolean, device: EarbudsDevice?): String? 
     }
 }
 /** 接続状態の表示文言。不明を切断中と書かない。 */
+/** 画面に出す機種名。純正アプリに合わせ、先頭のブランド名は落とす。 */
+private fun EarbudsDevice.shortName(): String =
+    displayName.removePrefix("soundcore ").removePrefix("Soundcore ").ifBlank { displayName }
+
+/** 接続状態の文言。 */
 private fun ConnectionStatus.label(): String = when (this) {
     ConnectionStatus.CONNECTED -> "接続中"
     ConnectionStatus.DISCONNECTED -> "切断中"

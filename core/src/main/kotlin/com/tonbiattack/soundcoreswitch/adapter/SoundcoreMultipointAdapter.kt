@@ -113,9 +113,25 @@ class SoundcoreMultipointAdapter(
 
     private val selectCandidate = SelectDisconnectCandidateUseCase()
 
+    /**
+     * 操作元（この端末）の ID と名前。
+     *
+     * MAC が取れない環境（Windows など）では名前で代用する。
+     */
+    private fun thisDeviceIdentity(): Pair<String?, String?> {
+        val id = runCatching { thisDeviceIdProvider() }.getOrNull()
+        val name = if (id == null) {
+            runCatching { thisDeviceNameProvider() }.getOrNull()?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        return id to name
+    }
+
     override suspend fun readTargets(device: EarbudsDevice): TargetListResult {
         val modelCode = SoundcoreUuids.modelCodeOf(device.model.id)
             ?: return TargetListResult.Unavailable(FailureReason.UnsupportedModel)
+        val (thisId, thisName) = thisDeviceIdentity()
 
         return try {
             withChannel(device.address, modelCode) { channel ->
@@ -129,7 +145,9 @@ class SoundcoreMultipointAdapter(
                     // 「接続先がこれだけ」と表示すると、存在する端末を隠してしまう。
                     !snapshot.isComplete ->
                         TargetListResult.Unavailable(FailureReason.TargetListIncomplete)
-                    else -> TargetListResult.Available(snapshot.devices.map { it.toTarget() })
+                    else -> TargetListResult.Available(
+                        snapshot.devices.map { it.toTarget(thisId, thisName) },
+                    )
                 }
             }
         } catch (e: CancellationException) {
@@ -151,13 +169,8 @@ class SoundcoreMultipointAdapter(
 
         // 操作元（この端末）の接続先 ID。切断対象から除外するために使う。
         // 名前ではなく ID（MAC）で判定する。端末名は変更でき、同名もあり得るため。
-        val thisDeviceId = runCatching { thisDeviceIdProvider() }.getOrNull()
-        // MAC が取れない場合（Android 10 以降）は名前で照合する。
-        val thisDeviceName = if (thisDeviceId == null) {
-            runCatching { thisDeviceNameProvider() }.getOrNull()?.takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
+        // MAC が取れない場合（Android 10 以降 / Windows の一部）は名前で照合する。
+        val (thisDeviceId, thisDeviceName) = thisDeviceIdentity()
         val protection = runCatching { protectionProvider() }.getOrDefault(ProtectionSettings())
 
         // 値そのものは残さない（MAC・端末名はログに出さない方針）。
@@ -199,7 +212,11 @@ class SoundcoreMultipointAdapter(
                 logger("既に接続中: 維持=${kept}")
                 // 維持が確認できた、または読み取り失敗で判断できない場合は
                 // 現状を尊重して成功とする（読み取り失敗で操作を妨げない）。
-                if (kept != false) return@withChannel SwitchResult.Confirmed(wanted.toTarget())
+                if (kept != false) {
+                    return@withChannel SwitchResult.Confirmed(
+                        wanted.toTarget(thisDeviceId, thisDeviceName),
+                    )
+                }
             }
 
             // ここから先は接続コマンドが必要。対象が「接続中と報告されたが
@@ -214,12 +231,15 @@ class SoundcoreMultipointAdapter(
                 ?: return@withChannel SwitchResult.Failed(FailureReason.TargetNotFound)
             if (current.connected) {
                 // 取り直したら接続中に戻っていた。改めて接続する必要はない。
-                return@withChannel SwitchResult.Confirmed(current.toTarget())
+                return@withChannel SwitchResult.Confirmed(
+                    current.toTarget(thisDeviceId, thisDeviceName),
+                )
             }
 
             // 接続上限に達しているなら、先に1台を切断する。
             // これをしないと接続コマンドが無視される（実機で確認済み）。
-            val connected = list.filter { it.connected }.map { it.toTarget() }
+            val connected = list.filter { it.connected }
+                .map { it.toTarget(thisDeviceId, thisDeviceName) }
             if (connected.size >= maxConnections) {
                 val disconnectStartedAt = System.nanoTime()
                 val selection = selectCandidate.select(
@@ -362,7 +382,10 @@ class SoundcoreMultipointAdapter(
                         "一覧=${listMillis} 切断=${disconnectMillis} 接続=${connectMillis} " +
                         "確認=${confirmMillis} 待機=${settleMillis} 維持=${retentionMillis}",
                 )
-                SwitchResult.Confirmed(finalTarget.toTarget(), elapsedMillis(switchStartedAt))
+                SwitchResult.Confirmed(
+                finalTarget.toTarget(thisDeviceId, thisDeviceName),
+                elapsedMillis(switchStartedAt),
+            )
             } else {
                 SwitchResult.Failed(FailureReason.SwitchUnconfirmed)
             }
@@ -605,14 +628,21 @@ class SoundcoreMultipointAdapter(
 }
 
 /** プロトコルの生データをドメインの接続先に変換する。 */
-internal fun RawDevice.toTarget(): MultipointTarget = MultipointTarget(
+internal fun RawDevice.toTarget(
+    thisDeviceId: String? = null,
+    thisDeviceName: String? = null,
+): MultipointTarget = MultipointTarget(
     id = mac,
     displayName = name.ifBlank { mac },
     kind = guessKind(name),
     status = if (connected) ConnectionStatus.CONNECTED else ConnectionStatus.DISCONNECTED,
-    // この端末自身かどうかはプロトコルからは分からない。
-    // 表示名の推定に留め、断定しない。
-    isThisDevice = false,
+    // この端末自身かどうか。MAC が取れない環境では表示名で照合する。
+    // どちらも無ければ断定せず false のままにする。
+    isThisDevice = when {
+        thisDeviceId != null -> MacAddress.sameDevice(mac, thisDeviceId)
+        thisDeviceName != null -> name.equals(thisDeviceName, ignoreCase = true)
+        else -> false
+    },
 )
 
 /**
