@@ -14,6 +14,7 @@ import com.tonbiattack.soundcoreswitch.domain.model.AudioActivityMonitor
 import com.tonbiattack.soundcoreswitch.domain.repository.ProtectionCache
 import com.tonbiattack.soundcoreswitch.domain.repository.SettingsRepository
 import com.tonbiattack.soundcoreswitch.domain.repository.TargetRepository
+import com.tonbiattack.soundcoreswitch.domain.usecase.DisconnectTargetUseCase
 import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
 import com.tonbiattack.soundcoreswitch.presentation.AppViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -164,6 +165,7 @@ object ServiceLocator {
             targetRepository = dependencies.targetRepository,
             settings = dependencies.settings,
             switchTarget = dependencies.switchTarget,
+            disconnectTarget = DisconnectTargetUseCase(dependencies.registry, dependencies.bluetooth),
             bluetooth = dependencies.bluetooth,
             scope = scope,
             // 保護設定はアダプタが同期的に参照するため、同じキャッシュを共有する。

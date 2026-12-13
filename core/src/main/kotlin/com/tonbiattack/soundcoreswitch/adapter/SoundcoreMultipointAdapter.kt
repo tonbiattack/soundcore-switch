@@ -401,6 +401,75 @@ class SoundcoreMultipointAdapter(
         }
     }
 
+    override suspend fun disconnect(device: EarbudsDevice, targetId: String): SwitchResult {
+        val modelCode = SoundcoreUuids.modelCodeOf(device.model.id)
+            ?: return SwitchResult.Failed(FailureReason.UnsupportedModel)
+        val (thisDeviceId, thisDeviceName) = thisDeviceIdentity()
+        val startedAt = System.nanoTime()
+
+        return try {
+            withChannel(device.address, modelCode) { channel ->
+                sendCommand(
+                    channel = channel,
+                    command = SoundcoreProtocol.Cmd.DISCONNECT_DEVICE,
+                    body = SoundcoreProtocol.parseMac(targetId),
+                )
+                // 応答の有無では判定できない。一覧を取り直して切断を確認する。
+                when (awaitDisconnected(channel, targetId)) {
+                    DisconnectOutcome.DISCONNECTED -> {
+                        logger("切断を確認した")
+                        SwitchResult.Confirmed(
+                            target = MultipointTarget(
+                                id = targetId,
+                                displayName = targetId,
+                                kind = TargetKind.UNKNOWN,
+                                status = ConnectionStatus.DISCONNECTED,
+                                isThisDevice = isThisDevice(targetId, thisDeviceId, thisDeviceName),
+                            ),
+                            elapsedMillis = elapsedMillis(startedAt),
+                        )
+                    }
+                    // 自分の接続を切った場合、以後の一覧取得は失敗する。
+                    // 利用者が明示的に選んだ操作なので、成功として扱う。
+                    DisconnectOutcome.LOST_CONNECTION -> {
+                        logger("切断後に通信が途切れた（この端末の可能性）")
+                        SwitchResult.Confirmed(
+                            target = MultipointTarget(
+                                id = targetId,
+                                displayName = targetId,
+                                kind = TargetKind.UNKNOWN,
+                                status = ConnectionStatus.DISCONNECTED,
+                                isThisDevice = true,
+                            ),
+                            elapsedMillis = elapsedMillis(startedAt),
+                        )
+                    }
+                    DisconnectOutcome.STILL_CONNECTED ->
+                        SwitchResult.Failed(FailureReason.DisconnectUnconfirmed)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SoundcoreTransportException) {
+            logger("通信失敗: ${LogRedaction.error(e)}")
+            SwitchResult.Failed(FailureReason.Timeout)
+        } catch (e: Exception) {
+            logger("想定外の失敗: ${LogRedaction.error(e)}")
+            SwitchResult.Failed(FailureReason.Unknown)
+        }
+    }
+
+    /** 指定した接続先がこの端末自身かを判定する。 */
+    private fun isThisDevice(
+        targetId: String,
+        thisDeviceId: String?,
+        thisDeviceName: String?,
+    ): Boolean = when {
+        thisDeviceId != null -> MacAddress.sameDevice(targetId, thisDeviceId)
+        thisDeviceName != null -> targetId.equals(thisDeviceName, ignoreCase = true)
+        else -> false
+    }
+
     /**
      * 接続先一覧を取得する。分割パケットをすべて集める。
      *

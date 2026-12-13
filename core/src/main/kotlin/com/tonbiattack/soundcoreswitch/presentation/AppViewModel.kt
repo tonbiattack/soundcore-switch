@@ -28,6 +28,7 @@ import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchDecision
 import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchInput
 import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchRuntime
 import com.tonbiattack.soundcoreswitch.domain.usecase.AutoSwitchSkipReason
+import com.tonbiattack.soundcoreswitch.domain.usecase.DisconnectTargetUseCase
 import com.tonbiattack.soundcoreswitch.domain.usecase.OrderTargetsUseCase
 import com.tonbiattack.soundcoreswitch.domain.usecase.PlanAutoSwitchUseCase
 import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
@@ -117,6 +118,11 @@ class AppViewModel(
      * 登録に失敗したキーは [reportPresetIssues] で画面へ返す。
      */
     private val onPresetsChanged: ((List<SwitchPreset>) -> Unit)? = null,
+    /**
+     * 接続先の切断。純正アプリのように接続先ごとに接続・切断を切り替えるために使う。
+     * 指定が無い場合は切断操作を「未対応」として扱う（テストの互換性のため）。
+     */
+    private val disconnectTarget: DisconnectTargetUseCase? = null,
 ) {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -390,6 +396,76 @@ class AppViewModel(
             if (result is SwitchResult.Confirmed) {
                 watchRetention(device, result.target)
             }
+        }
+    }
+
+    /**
+     * 接続先の接続・切断を切り替える。
+     *
+     * 純正アプリと同じく、接続先ごとにチェックボックスで接続・切断を切り替えられる
+     * ようにするための入口。接続は [switchTo] に委ね、切断は専用のユースケースで行う。
+     */
+    fun setTargetConnected(target: MultipointTarget, connected: Boolean) {
+        if (connected) {
+            switchTo(target)
+            return
+        }
+
+        val current = _state.value
+        val device = current.selectedDevice ?: return
+        if (!current.canSwitch) return
+        if (switchJob?.isActive == true) return
+
+        val useCase = disconnectTarget
+        if (useCase == null) {
+            _state.update {
+                it.copy(
+                    switch = SwitchUiState.Failed(
+                        target.displayName,
+                        FailureReason.UnsupportedModel,
+                    ),
+                )
+            }
+            return
+        }
+
+        _state.update { it.copy(switch = SwitchUiState.InFlight(target.id)) }
+        // 手動の操作は自動制御より優先する（[switchTo] と同じ扱い）。
+        autoSwitchRuntime = autoSwitchRuntime.copy(
+            manualOverrideUntil = Instant.ofEpochMilli(now() + manualOverrideMillis),
+        )
+        switchJob = scope.launch {
+            // 送る前に取り直す。古い一覧を根拠に切断すると、
+            // 既に切れている端末へ無駄な要求を送ることになる。
+            when (val latest = targetRepository.fetch(device)) {
+                is TargetListResult.Unavailable -> {
+                    failSwitch(device, target, latest.reason)
+                    return@launch
+                }
+                is TargetListResult.Available -> {
+                    val exists = latest.targets.any { it.id.equals(target.id, ignoreCase = true) }
+                    if (!exists) {
+                        failSwitch(device, target, FailureReason.TargetNotFound)
+                        return@launch
+                    }
+                }
+            }
+
+            val result = useCase.execute(device, target.id)
+            _state.update { state ->
+                when (result) {
+                    is SwitchResult.Confirmed -> state.copy(
+                        switch = SwitchUiState.Disconnected(
+                            target.displayName,
+                            result.elapsedMillis,
+                        ),
+                    )
+                    is SwitchResult.Failed -> state.copy(
+                        switch = SwitchUiState.Failed(target.displayName, result.reason),
+                    )
+                }
+            }
+            fetchTargets(device)
         }
     }
 

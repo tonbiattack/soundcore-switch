@@ -79,7 +79,7 @@ import kotlinx.coroutines.delay
  *
  * @param state 表示状態。
  * @param onSelectDevice イヤホンを選び直す。
- * @param onSwitch 接続先へ切り替える。
+ * @param onSetConnected 接続先の接続・切断を切り替える。
  * @param onRefresh 接続先一覧を再取得する。
  * @param onRequestPermission Bluetooth 権限を要求する。
  * @param onDismissSwitchResult 切り替え結果の表示を閉じる。
@@ -93,7 +93,7 @@ import kotlinx.coroutines.delay
 fun AppScreen(
     state: AppUiState,
     onSelectDevice: (EarbudsDevice) -> Unit,
-    onSwitch: (MultipointTarget) -> Unit,
+    onSetConnected: (MultipointTarget, Boolean) -> Unit,
     onRefresh: () -> Unit,
     onRequestPermission: () -> Unit,
     onDismissSwitchResult: () -> Unit,
@@ -159,7 +159,7 @@ fun AppScreen(
 
             TargetsSection(
                 state = state,
-                onSwitch = onSwitch,
+                onSetConnected = onSetConnected,
                 onRefresh = onRefresh,
                 onToggleFavorite = onToggleFavorite,
                 onToggleProtection = onToggleProtection,
@@ -467,7 +467,7 @@ private fun DeviceRow(
 @Composable
 private fun TargetsSection(
     state: AppUiState,
-    onSwitch: (MultipointTarget) -> Unit,
+    onSetConnected: (MultipointTarget, Boolean) -> Unit,
     onRefresh: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
@@ -538,7 +538,7 @@ private fun TargetsSection(
                 favoriteTargetIds = state.favoriteTargetIds,
                 protectedTargetIds = state.protectedTargetIds,
                 priority = state.priority,
-                onSwitch = onSwitch,
+                onSetConnected = onSetConnected,
                 onRefresh = onRefresh,
                 onToggleFavorite = onToggleFavorite,
                 onToggleProtection = onToggleProtection,
@@ -558,7 +558,7 @@ private fun TargetList(
     favoriteTargetIds: Set<String>,
     protectedTargetIds: Set<String>,
     priority: ConnectionPriority,
-    onSwitch: (MultipointTarget) -> Unit,
+    onSetConnected: (MultipointTarget, Boolean) -> Unit,
     onRefresh: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
@@ -588,7 +588,7 @@ private fun TargetList(
                 isFavorite = target.id in favoriteTargetIds,
                 isProtected = target.id in protectedTargetIds,
                 priorityRank = priority.rankOf(target.id).takeIf { it != Int.MAX_VALUE },
-                onSwitch = onSwitch,
+                onSetConnected = onSetConnected,
                 onToggleFavorite = onToggleFavorite,
                 onToggleProtection = onToggleProtection,
                 onMovePriority = onMovePriority,
@@ -612,7 +612,7 @@ private fun TargetRow(
     isFavorite: Boolean,
     isProtected: Boolean,
     priorityRank: Int?,
-    onSwitch: (MultipointTarget) -> Unit,
+    onSetConnected: (MultipointTarget, Boolean) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onToggleProtection: (String) -> Unit,
     onMovePriority: (String, Boolean) -> Unit,
@@ -629,59 +629,67 @@ private fun TargetRow(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        onClick = { if (enabled && !inFlight) onSwitch(target) },
-        enabled = enabled && !inFlight,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 18.dp, vertical = 12.dp),
         ) {
-            StatusDot(
-                status = target.status,
-                contentDescription = target.status.label(),
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(
+                    status = target.status,
+                    contentDescription = target.status.label(),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = target.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (target.isThisDevice) {
+                            Spacer(Modifier.width(6.dp))
+                            Badge(text = "この端末")
+                        }
+                        if (isProtected) {
+                            Spacer(Modifier.width(6.dp))
+                            Badge(text = "保護")
+                        }
+                        if (priorityRank != null) {
+                            Spacer(Modifier.width(6.dp))
+                            Badge(text = "優先${priorityRank + 1}")
+                        }
+                    }
                     Text(
-                        text = target.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        text = target.status.label(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isConnected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
-                    if (target.isThisDevice) {
-                        Spacer(Modifier.width(6.dp))
-                        Badge(text = "この端末")
-                    }
-                    if (isProtected) {
-                        Spacer(Modifier.width(6.dp))
-                        Badge(text = "保護")
-                    }
-                    if (priorityRank != null) {
-                        Spacer(Modifier.width(6.dp))
-                        Badge(text = "優先${priorityRank + 1}")
-                    }
                 }
-                Text(
-                    text = target.status.label(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (isConnected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
+                if (inFlight) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    // 純正アプリと同じく、接続中かどうかをチェックで切り替える。
+                    Switch(
+                        checked = isConnected,
+                        onCheckedChange = { onSetConnected(target, it) },
+                        enabled = enabled,
+                    )
+                }
             }
-            if (inFlight) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                )
-            } else {
-                // 優先順位の上下。行のタップ（切り替え）と競合しないよう
-                // 個別のボタンとして置く。
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 補助操作（優先順位・お気に入り・保護）は2段目にまとめ、
+                // 1段目は名前とチェックだけで読み取れるようにする。
+                Spacer(Modifier.weight(1f))
                 IconToggle(
                     checked = false,
                     contentDescription = "${target.displayName} の優先順位を上げる",
@@ -694,8 +702,6 @@ private fun TargetRow(
                     label = "↓",
                     onClick = { onMovePriority(target.id, false) },
                 )
-                // お気に入りと保護の切り替え。行のタップ（切り替え）と競合しないよう
-                // 個別のボタンとして置く。
                 IconToggle(
                     checked = isFavorite,
                     contentDescription = if (isFavorite) {
@@ -917,8 +923,10 @@ private fun SwitchResultBar(
     }
     val success = switch as? SwitchUiState.Succeeded
     val successName = success?.targetName
+    val disconnected = switch as? SwitchUiState.Disconnected
+    val disconnectedName = disconnected?.targetName
 
-    if (message == null && successName == null) return
+    if (message == null && successName == null && disconnectedName == null) return
 
     Spacer(Modifier.height(8.dp))
     Card(
@@ -933,10 +941,9 @@ private fun SwitchResultBar(
     ) {
         Column(Modifier.padding(12.dp)) {
             Text(
-                text = if (message != null) {
-                    message.title
-                } else {
-                    buildString {
+                text = when {
+                    message != null -> message.title
+                    successName != null -> buildString {
                         append(successName)
                         append(" に切り替えました")
                         val millis = success?.elapsedMillis ?: 0L
@@ -944,6 +951,16 @@ private fun SwitchResultBar(
                             append("（")
                             append("%.1f".format(java.util.Locale.ROOT, millis / 1000.0))
                             append("秒・維持確認済み）")
+                        }
+                    }
+                    else -> buildString {
+                        append(disconnectedName)
+                        append(" を切断しました")
+                        val millis = disconnected?.elapsedMillis ?: 0L
+                        if (millis > 0) {
+                            append("（")
+                            append("%.1f".format(java.util.Locale.ROOT, millis / 1000.0))
+                            append("秒・確認済み）")
                         }
                     }
                 },

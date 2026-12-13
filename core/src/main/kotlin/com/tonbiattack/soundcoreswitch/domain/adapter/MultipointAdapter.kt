@@ -41,4 +41,19 @@ interface MultipointAdapter {
         target: MultipointTarget,
         disconnectCandidateId: String? = null,
     ): SwitchResult
+
+    /**
+     * 指定した接続先を切断する。
+     *
+     * 純正アプリのように、接続先ごとに接続・切断を切り替えられるようにするために使う。
+     * 実装は要求送信後に一覧を再取得し、対象が切断中になったことを確認できた場合のみ
+     * [SwitchResult.Confirmed] を返すこと。確認できなければ
+     * [SwitchResult.Failed]（[com.tonbiattack.soundcoreswitch.domain.model.FailureReason.DisconnectUnconfirmed]）を返す。
+     *
+     * 既定実装は未対応として失敗を返す。テスト用の実装などが壊れないようにするため。
+     */
+    suspend fun disconnect(device: EarbudsDevice, targetId: String): SwitchResult =
+        SwitchResult.Failed(
+            com.tonbiattack.soundcoreswitch.domain.model.FailureReason.UnsupportedModel,
+        )
 }

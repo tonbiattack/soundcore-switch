@@ -363,6 +363,7 @@ internal fun failureReasonName(reason: FailureReason): String = when (reason) {
     FailureReason.TargetListIncomplete -> "target_list_incomplete"
     FailureReason.SwitchUnconfirmed -> "switch_unconfirmed"
     FailureReason.SwitchNotRetained -> "switch_not_retained"
+    FailureReason.DisconnectUnconfirmed -> "disconnect_unconfirmed"
     FailureReason.TargetNotFound -> "target_not_found"
     FailureReason.Busy -> "busy"
     is FailureReason.CannotFreeConnectionSlot -> "cannot_free_slot"
