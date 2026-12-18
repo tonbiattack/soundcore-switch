@@ -43,6 +43,8 @@ Soundcore Switch の設計・調査・検証の記録。
 | [CLI.md](./CLI.md) | Windows の CLI（接続先指定・JSON・終了コード・排他） | CLI を変えるとき |
 | [BENCHMARK.md](./BENCHMARK.md) | 切り替えの成功率・所要時間・内訳の実測（`scripts/benchmark-switch.ps1`） | 待ち時間・測定方法を変えるとき |
 | [DEVICE_WARDEN.md](./DEVICE_WARDEN.md) | 実機のリース運用（heartbeat の落とし穴） | 実機運用を変えるとき |
+| [technical-article-ja.md](./technical-article-ja.md) | 技術記事の草案（プロトコル、状態判定、セッション、制約） | 記事を更新するとき |
+| [technical-article-review-questions.md](./technical-article-review-questions.md) | 記事内容の理解確認用メモ（開発者向け） | 記事の内容を変えるとき |
 
 ## コードとの対応
 
