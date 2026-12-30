@@ -678,6 +678,24 @@ class AppViewModelTest {
         assertEquals(1, h.adapter.switchCalls)
         assertEquals(lowPriority.id, h.adapter.lastDisconnectCandidateId)
     }
+
+    @Test
+    fun `切り替え中に例外が起きても画面は失敗状態のまま動き続ける`() = runTest {
+        val adapter = FakeMultipointAdapter(modelId = modelId, throwOnSwitch = true)
+        val repository = FakeTargetRepository(
+            fetchResult = TargetListResult.Available(listOf(target())),
+        )
+        val h = harness(this, adapter = adapter, repository = repository)
+
+        h.viewModel.start()
+        advanceUntilIdle()
+        h.viewModel.switchTo(target())
+        advanceUntilIdle()
+
+        val switch = h.viewModel.state.value.switch
+        assertTrue("例外で送信中のまま固まらないこと", switch is SwitchUiState.Failed)
+        assertEquals(FailureReason.Unknown, (switch as SwitchUiState.Failed).reason)
+    }
 }
 
 

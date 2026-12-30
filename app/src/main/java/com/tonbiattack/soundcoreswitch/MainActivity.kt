@@ -15,6 +15,7 @@ import com.tonbiattack.soundcoreswitch.ui.AppRoute
 import com.tonbiattack.soundcoreswitch.ui.theme.SoundcoreSwitchTheme
 import com.tonbiattack.soundcoreswitch.widget.SwitchWidgetProvider
 import com.tonbiattack.soundcoreswitch.widget.WidgetSnapshotStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -47,23 +48,30 @@ class MainActivity : ComponentActivity() {
         // 一覧を取得できたときだけ保存する。取れなかったときは前回の内容を残す。
         lifecycleScope.launch {
             viewModel.state.collect { state ->
-                val device = state.selectedDevice ?: return@collect
-                val ready = state.targets as? TargetsUiState.Ready ?: return@collect
-                val snapshot = WidgetSnapshot(
-                    earbudsName = device.displayName,
-                    earbudsAddress = device.address,
-                    targets = ready.snapshot.targets.map { target ->
-                        WidgetSnapshot.WidgetTarget(
-                            id = target.id,
-                            name = target.displayName,
-                            connected = target.status == ConnectionStatus.CONNECTED,
-                            protected = target.id in state.protectedTargetIds,
-                        )
-                    },
-                    updatedAtMillis = System.currentTimeMillis(),
-                )
-                WidgetSnapshotStore.save(this@MainActivity, snapshot)
-                SwitchWidgetProvider.refreshAll(this@MainActivity)
+                try {
+                    val device = state.selectedDevice ?: return@collect
+                    val ready = state.targets as? TargetsUiState.Ready ?: return@collect
+                    val snapshot = WidgetSnapshot(
+                        earbudsName = device.displayName,
+                        earbudsAddress = device.address,
+                        targets = ready.snapshot.targets.map { target ->
+                            WidgetSnapshot.WidgetTarget(
+                                id = target.id,
+                                name = target.displayName,
+                                connected = target.status == ConnectionStatus.CONNECTED,
+                                protected = target.id in state.protectedTargetIds,
+                            )
+                        },
+                        updatedAtMillis = System.currentTimeMillis(),
+                    )
+                    WidgetSnapshotStore.save(this@MainActivity, snapshot)
+                    SwitchWidgetProvider.refreshAll(this@MainActivity)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // ウィジェット更新の失敗でアプリ本体を落とさない。
+                    // 画面の状態表示には影響しない。
+                }
             }
         }
 

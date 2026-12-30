@@ -26,7 +26,17 @@ class DisconnectTargetUseCase(
     private val registry: MultipointAdapterRegistry,
     private val bluetooth: BluetoothAvailabilityChecker,
 ) {
-    suspend fun execute(device: EarbudsDevice, targetId: String): SwitchResult {
+    suspend fun execute(device: EarbudsDevice, targetId: String): SwitchResult = try {
+        executeChecked(device, targetId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // 切り替えと同じく、前提確認やアダプタの外側で起きた例外で
+        // 呼び出し元のコルーチン（ひいてはアプリ）を落とさない。
+        SwitchResult.Failed(FailureReason.Unknown)
+    }
+
+    private suspend fun executeChecked(device: EarbudsDevice, targetId: String): SwitchResult {
         // 1. 前提条件。未対応機種では決して要求を送らない。
         if (!device.supportLevel.allowsSwitching) {
             return SwitchResult.Failed(FailureReason.UnsupportedModel)

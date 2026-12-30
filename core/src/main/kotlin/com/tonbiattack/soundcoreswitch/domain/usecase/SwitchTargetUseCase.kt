@@ -33,6 +33,22 @@ class SwitchTargetUseCase(
         device: EarbudsDevice,
         target: MultipointTarget,
         disconnectCandidateId: String? = null,
+    ): SwitchResult = try {
+        executeChecked(device, target, disconnectCandidateId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // 切り替えの途中で Bluetooth が切れた場合など、前提確認・アダプタの
+        // 外側で例外が起きることがある。未捕捉のままにすると呼び出し元の
+        // コルーチンが落ち、画面ごと終了する（Android は未捕捉例外でプロセス終了）。
+        // 失敗として返し、UI は失敗表示に変わるようにする。
+        SwitchResult.Failed(FailureReason.Unknown)
+    }
+
+    private suspend fun executeChecked(
+        device: EarbudsDevice,
+        target: MultipointTarget,
+        disconnectCandidateId: String?,
     ): SwitchResult {
         // 1. 前提条件。未対応機種では決して要求を送らない。
         if (!device.supportLevel.allowsSwitching) {
