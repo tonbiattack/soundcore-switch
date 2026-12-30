@@ -32,6 +32,7 @@ import com.tonbiattack.soundcoreswitch.domain.usecase.DisconnectTargetUseCase
 import com.tonbiattack.soundcoreswitch.domain.usecase.OrderTargetsUseCase
 import com.tonbiattack.soundcoreswitch.domain.usecase.PlanAutoSwitchUseCase
 import com.tonbiattack.soundcoreswitch.domain.usecase.SwitchTargetUseCase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -164,12 +165,32 @@ class AppViewModel(
      * 画面で変更した内容が保存前の値に戻る恐れがある）。
      */
     fun start() {
-        _state.update { it.copy(bluetooth = bluetooth.check()) }
+        _state.update { it.copy(bluetooth = checkBluetooth()) }
         if (!preferencesRestored) {
             preferencesRestored = true
-            scope.launch { restorePreferences() }
+            scope.launch { restorePreferencesSafely() }
         }
         refresh()
+    }
+
+    /**
+     * Bluetooth の状態確認を、例外で画面を落とさずに行う。
+     *
+     * 権限や Bluetooth の状態は端末側で随時変わるため、確認処理そのものが
+     * 例外を投げる場合がある。その場合も「判定できなかった」として扱う。
+     */
+    private fun checkBluetooth(): BluetoothAvailability = runCatching { bluetooth.check() }
+        .getOrElse { BluetoothAvailability.Unknown(FailureReason.Unknown) }
+
+    /** 設定の復元は起動を止めない。想定外の例外もここで受け止める。 */
+    private suspend fun restorePreferencesSafely() {
+        try {
+            restorePreferences()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 設定が読めなくても既定値で動作できる。画面は落とさない。
+        }
     }
 
     /**
@@ -204,9 +225,10 @@ class AppViewModel(
             )
         }
         // アダプタが参照するキャッシュを復元した内容に合わせる。
-        protectionCache?.update(protection)
+        runCatching { protectionCache?.update(protection) }
         // ホットキーの登録はプラットフォーム側の仕事なので、復元した内容を通知する。
-        onPresetsChanged?.invoke(presets)
+        // 登録に失敗しても画面の起動を止めない。
+        runCatching { onPresetsChanged?.invoke(presets) }
     }
 
     /**
@@ -268,7 +290,11 @@ class AppViewModel(
     fun onPermissionResult(granted: Boolean) {
         _state.update {
             it.copy(
-                bluetooth = if (granted) bluetooth.check() else BluetoothAvailability.PermissionDenied,
+                bluetooth = if (granted) {
+                    checkBluetooth()
+                } else {
+                    BluetoothAvailability.PermissionDenied
+                },
             )
         }
         if (granted) refresh()
@@ -287,7 +313,7 @@ class AppViewModel(
                 switch = SwitchUiState.Idle,
             )
         }
-        scope.launch { settings.setLastSelectedAddress(device.address) }
+        scope.launch { runCatching { settings.setLastSelectedAddress(device.address) } }
         fetchTargets(device)
     }
 
@@ -304,7 +330,7 @@ class AppViewModel(
         refreshJob = scope.launch {
             _state.update { it.copy(isRefreshing = true) }
             try {
-                val availability = bluetooth.check()
+                val availability = checkBluetooth()
                 _state.update { it.copy(bluetooth = availability) }
                 if (availability != BluetoothAvailability.Ready) {
                     showTargetsUnavailable(availability.toFailureReason())
@@ -329,11 +355,17 @@ class AppViewModel(
                         _state.update { it.copy(devices = devices, selectedDevice = selected) }
                         if (selected != null) {
                             // 自動選択された機種も「前回選択」として記憶する（仕様書 F-07）。
-                            settings.setLastSelectedAddress(selected.address)
+                            runCatching { settings.setLastSelectedAddress(selected.address) }
                             fetchTargets(selected)
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 検出・設定の読み取りで例外が出ても、画面を落とさず
+                // 「取得できなかった」として再試行できる状態にする。
+                showTargetsUnavailable(FailureReason.Unknown)
             } finally {
                 _state.update { it.copy(isRefreshing = false) }
             }
@@ -361,22 +393,31 @@ class AppViewModel(
             // 1. 送る前に実機から取り直す。表示は「取得した時点」の状態であり、
             //    外部端末からの操作で既に変わっていることがある。古い一覧を根拠に
             //    切り替えを送ると、意図しない端末を切断しかねない。
-            when (val latest = targetRepository.fetch(device)) {
-                is TargetListResult.Unavailable -> {
-                    failSwitch(device, target, latest.reason)
-                    return@launch
-                }
-                is TargetListResult.Available -> {
-                    val exists = latest.targets.any { it.id.equals(target.id, ignoreCase = true) }
-                    if (!exists) {
-                        failSwitch(device, target, FailureReason.TargetNotFound)
+            val result = try {
+                when (val latest = targetRepository.fetch(device)) {
+                    is TargetListResult.Unavailable -> {
+                        failSwitch(device, target, latest.reason)
                         return@launch
                     }
+                    is TargetListResult.Available -> {
+                        val exists = latest.targets.any { it.id.equals(target.id, ignoreCase = true) }
+                        if (!exists) {
+                            failSwitch(device, target, FailureReason.TargetNotFound)
+                            return@launch
+                        }
+                    }
                 }
-            }
 
-            // 手動の切り替えでは切断対象を指定しない（アダプタが安全側で選ぶ）。
-            val result = switchTarget.execute(device, target)
+                // 手動の切り替えでは切断対象を指定しない（アダプタが安全側で選ぶ）。
+                switchTarget.execute(device, target)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 切り替え失敗時に Bluetooth が切断された等で例外が投げられても、
+                // 未捕捉のままにするとコルーチンが落ちてアプリごと終了する。
+                // 送信中（InFlight）のまま固まらず、失敗として表示する。
+                SwitchResult.Failed(FailureReason.Unknown)
+            }
             _state.update { state ->
                 when (result) {
                     is SwitchResult.Confirmed -> state.copy(
@@ -437,21 +478,28 @@ class AppViewModel(
         switchJob = scope.launch {
             // 送る前に取り直す。古い一覧を根拠に切断すると、
             // 既に切れている端末へ無駄な要求を送ることになる。
-            when (val latest = targetRepository.fetch(device)) {
-                is TargetListResult.Unavailable -> {
-                    failSwitch(device, target, latest.reason)
-                    return@launch
-                }
-                is TargetListResult.Available -> {
-                    val exists = latest.targets.any { it.id.equals(target.id, ignoreCase = true) }
-                    if (!exists) {
-                        failSwitch(device, target, FailureReason.TargetNotFound)
+            val result = try {
+                when (val latest = targetRepository.fetch(device)) {
+                    is TargetListResult.Unavailable -> {
+                        failSwitch(device, target, latest.reason)
                         return@launch
                     }
+                    is TargetListResult.Available -> {
+                        val exists = latest.targets.any { it.id.equals(target.id, ignoreCase = true) }
+                        if (!exists) {
+                            failSwitch(device, target, FailureReason.TargetNotFound)
+                            return@launch
+                        }
+                    }
                 }
-            }
 
-            val result = useCase.execute(device, target.id)
+                useCase.execute(device, target.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 切断時に接続が切れる等の例外でアプリを落とさない。
+                SwitchResult.Failed(FailureReason.Unknown)
+            }
             _state.update { state ->
                 when (result) {
                     is SwitchResult.Confirmed -> state.copy(
@@ -500,30 +548,49 @@ class AppViewModel(
         if (retentionWatchMillis <= 0) return
         retentionJob?.cancel()
         retentionJob = scope.launch {
-            // 中間と最終の2回確認する。短命な切断を早めに拾う。
-            val checkpoints = listOf(retentionWatchMillis / 2, retentionWatchMillis)
-            var waited = 0L
-            for (checkpoint in checkpoints) {
-                delay(checkpoint - waited)
-                waited = checkpoint
+            try {
+                // 中間と最終の2回確認する。短命な切断を早めに拾う。
+                val checkpoints = listOf(retentionWatchMillis / 2, retentionWatchMillis)
+                var waited = 0L
+                for (checkpoint in checkpoints) {
+                    delay(checkpoint - waited)
+                    waited = checkpoint
 
-                val stillConnected = switchTarget.isStillConnected(device, target)
-                if (stillConnected == false) {
-                    // 表示が既に別の結果へ変わっていたら、
-                    // 古い確認結果で上書きしない。
-                    val shown = _state.value.switch
-                    if (shown !is SwitchUiState.Succeeded) return@launch
+                    val stillConnected = switchTarget.isStillConnected(device, target)
+                    if (stillConnected == false) {
+                        // 表示が既に別の結果へ変わっていたら、
+                        // 古い確認結果で上書きしない。
+                        val shown = _state.value.switch
+                        if (shown !is SwitchUiState.Succeeded) return@launch
 
+                        _state.update {
+                            it.copy(
+                                switch = SwitchUiState.Failed(
+                                    target.displayName,
+                                    FailureReason.SwitchNotRetained,
+                                ),
+                            )
+                        }
+                        fetchTargets(device)
+                        return@launch
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 維持確認の内部エラーでアプリを落とさない。
+                // 接続が維持されたか判断できないため、成功のままにはしない。
+                val shown = _state.value.switch
+                if (shown is SwitchUiState.Succeeded) {
                     _state.update {
                         it.copy(
                             switch = SwitchUiState.Failed(
                                 target.displayName,
-                                FailureReason.SwitchNotRetained,
+                                FailureReason.Unknown,
                             ),
                         )
                     }
                     fetchTargets(device)
-                    return@launch
                 }
             }
         }
@@ -587,18 +654,25 @@ class AppViewModel(
                 return@launch
             }
 
-            val next = when (val fresh = targetRepository.fetch(device)) {
-                is TargetListResult.Unavailable -> TargetsUiState.Unavailable(fresh.reason)
-                is TargetListResult.Available -> TargetsUiState.Ready(
-                    TargetSnapshot(
-                        // お気に入りを先頭に出す。並び順は安定させる（毎回変わらない）。
-                        targets = orderTargets.order(
-                            fresh.targets,
-                            _state.value.favoriteTargetIds,
+            val next = try {
+                when (val fresh = targetRepository.fetch(device)) {
+                    is TargetListResult.Unavailable -> TargetsUiState.Unavailable(fresh.reason)
+                    is TargetListResult.Available -> TargetsUiState.Ready(
+                        TargetSnapshot(
+                            // お気に入りを先頭に出す。並び順は安定させる（毎回変わらない）。
+                            targets = orderTargets.order(
+                                fresh.targets,
+                                _state.value.favoriteTargetIds,
+                            ),
+                            observedAt = now(),
                         ),
-                        observedAt = now(),
-                    ),
-                )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 取得中の例外でアプリを落とさない。取得できなかったとして扱う。
+                TargetsUiState.Unavailable(FailureReason.Unknown)
             }
             applyTargets(generation = generation, device = device, next = next)
         }
@@ -622,6 +696,20 @@ class AppViewModel(
      * 設定・優先順位・音声状態を渡して、結果を実行に移すだけにする。
      */
     private fun maybeAutoSwitch(device: EarbudsDevice) {
+        try {
+            maybeAutoSwitchChecked(device)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 自動切り替えの判定・実行準備で例外が出ても画面は止めない。
+            // 設定したのに動かない理由が分かるよう、失敗として表示する。
+            _state.update {
+                it.copy(autoSwitchStatus = AutoSwitchStatus.Failed(FailureReason.Unknown))
+            }
+        }
+    }
+
+    private fun maybeAutoSwitchChecked(device: EarbudsDevice) {
         val current = _state.value
         val snapshot = (current.targets as? TargetsUiState.Ready)?.snapshot ?: return
         if (!current.autoSwitch.enabled) return
@@ -675,7 +763,14 @@ class AppViewModel(
             ?: return
 
         autoSwitchJob = scope.launch {
-            val result = switchTarget.execute(device, target, decision.victimId)
+            val result = try {
+                switchTarget.execute(device, target, decision.victimId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 自動切り替えの例外でアプリを落とさない。
+                SwitchResult.Failed(FailureReason.Unknown)
+            }
             fetchTargets(device)
             when (result) {
                 is SwitchResult.Confirmed -> {
@@ -864,7 +959,8 @@ class AppViewModel(
 
     private fun updatePresets(next: List<SwitchPreset>) {
         _state.update { it.copy(presets = next, presetIssues = emptyMap()) }
-        onPresetsChanged?.invoke(next)
+        // ホットキー登録（プラットフォーム依存）の失敗で画面を落とさない。
+        runCatching { onPresetsChanged?.invoke(next) }
         scope.launch { runCatching { settings.setSwitchPresets(next) } }
     }
 

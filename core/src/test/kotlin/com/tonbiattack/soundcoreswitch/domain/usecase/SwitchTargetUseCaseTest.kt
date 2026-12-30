@@ -196,4 +196,16 @@ class SwitchTargetUseCaseTest {
 
         assertEquals(SwitchResult.Failed(FailureReason.Timeout), result)
     }
+
+    @Test
+    fun `切り替え中に例外が起きても呼び出し元へ投げず失敗として返す`() = runTest {
+        // 切り替えの最中に Bluetooth が切れると、前提確認やアダプタの外側で
+        // 例外が起きることがある。未捕捉のままにすると呼び出し元のコルーチンが
+        // 落ち、Android ではアプリごと終了する。
+        val adapter = FakeMultipointAdapter(modelId = modelId, throwOnSwitch = true)
+
+        val result = useCase(adapter).execute(earbuds(), target())
+
+        assertEquals(SwitchResult.Failed(FailureReason.Unknown), result)
+    }
 }
